@@ -182,7 +182,7 @@ test('12-platform catalog refuses unimplemented connectors; scheduler isolates t
  try{
   const a=await register(app),b=await register(app);
   const h=auth(a.cookie),bh=auth(b.cookie);
-  const req=(method:string,url:string,payload?:unknown,headers=h)=>app.inject({method:method as any,url,headers,payload:payload as any});
+  const req=(method:string,url:string,payload?:unknown,headers:Record<string,string>=h)=>app.inject({method:method as any,url,headers,payload:payload as any});
   assert.equal((await req('GET','/api/pipeline',undefined,headers)).statusCode,401);
   const c=(await req('GET','/api/connections')).json();
   assert.equal(c.length,12);assert.equal(c.filter((i:any)=>i.mode==='planned'&&!i.configured&&!i.connection).length,7);
