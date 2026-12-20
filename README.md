@@ -9,7 +9,7 @@ SocialHub's north star is a consent-first content production and distribution pi
 - `/` SocialHub 2.0: private drafts, media, account connections and official provider identity checks. Telegram text sending only when explicitly confirmed and a real bot/chat is authorized.
 - `/factory/` AI Shorts & Video Factory 2.0: local extractive NLP, genuine optional OpenAI or private Ollama text generation, FFmpeg rendering and offline English voiceover; private drafts, planner, clip editing and verified output.
 - Single login in the combined deployment. Factory verifies the SocialHub session server-side for each protected request; shared-mode registration/login endpoints are rejected. No cross-provider credential sharing.
-- Manual export/import bridges rendered content to SocialHub drafts. Scheduled automatic publishing to all platforms is a roadmap milestone, not a shipped capability.
+- A direct authenticated handoff imports verified MP4 files (up to 8 MiB) into private SocialHub drafts with a platform label; no external post is sent. Scheduled automatic publishing to all platforms is a roadmap milestone, not a shipped capability.
 
 See [capability matrix](docs/PLATFORMS.md) for the 10+ platform target and current state. [Factory docs](apps/factory/README.md), [SocialHub docs](apps/socialhub/README.md).
 

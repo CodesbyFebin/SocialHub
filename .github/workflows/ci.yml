@@ -39,4 +39,6 @@ jobs:
       - run: npm ci --prefix apps/socialhub && npm ci --prefix apps/factory
       - run: npm run build --prefix apps/socialhub && FACTORY_BASE=/factory/ npm run build --prefix apps/factory
       - run: node --test tests/combined.test.mjs
+      - run: cd apps/factory && npx playwright install --with-deps chromium
+      - run: node tests/combined-browser.mjs
       - run: DOMAIN=ci.example.invalid TOKEN_VAULT_KEY=build-only docker compose build

@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {randomBytes,randomUUID,scrypt,timingSafeEqual,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {mkdirSync,existsSync,createReadStream,statSync} from 'node:fs';
-import {writeFile,rm,statfs,stat} from 'node:fs/promises';
+import {writeFile,rm,statfs,stat,readFile} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
 import {z} from 'zod';
 import {analyze,generateScript,generateLocalScript} from './ai.ts';
@@ -179,6 +179,21 @@ export async function createApp(config:Config){
     const uid=auth(req,reply);if(!uid)return;const id=idSchema.parse((req.params as {id:string}).id);
     const row=db.prepare('SELECT status FROM jobs WHERE id=? AND user_id=?').get(id,uid);if(!row)return reply.code(404).send({error:'Not found.'});if(row.status==='running')return reply.code(409).send({error:'Running render cannot be deleted.'});
     db.prepare('DELETE FROM jobs WHERE id=?').run(id);await rm(join(jobsDir,id),{recursive:true,force:true});return {ok:true};
+  });
+  app.post('/api/jobs/:id/socialhub-draft',{config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async(req,reply)=>{
+    const uid=auth(req,reply);if(!uid)return;if(!sharedOrigin)return reply.code(409).send({error:'SocialHub integration is not configured.'});
+    const {id}=z.object({id:idSchema}).parse(req.params);
+    const data=z.object({platform:z.enum(['Instagram','YouTube','Facebook','Twitter','Telegram']),caption:z.string().trim().min(1).max(5000),confirm:z.literal(true)}).strict().parse(req.body);
+    const row=db.prepare("SELECT result FROM jobs WHERE id=? AND user_id=? AND status='completed'").get(id,uid) as Row|undefined;
+    if(!row)return reply.code(404).send({error:'Verified export not found.'});
+    const manifest=JSON.parse(row.result);if(manifest.bytes>8*1024*1024)return reply.code(413).send({error:'SocialHub draft limit is 8 MiB. Download the original or render a shorter video.'});
+    try{
+      const video=await readFile(join(jobsDir,id,'video.mp4'));
+      const r=await fetch(new URL('/api/factory/import',sharedOrigin),{method:'POST',redirect:'error',headers:{cookie:'socialhub_session='+req.cookies.socialhub_session,'origin':config.origin,'x-socialhub-request':'1','content-type':'application/json'},body:JSON.stringify({jobId:id,platform:data.platform,caption:data.caption,sha256:manifest.sha256,duration:manifest.duration,video:video.toString('base64')}),signal:AbortSignal.timeout(15000)});
+      const payload=await r.json().catch(()=>({error:'SocialHub import failed.'}));if(!r.ok)return reply.code(r.status>=400&&r.status<500?r.status:502).send({error:'SocialHub draft import rejected (HTTP '+r.status+').'});
+      const receipt=z.object({id:z.string(),mediaId:z.string(),status:z.literal('private-draft'),alreadyImported:z.boolean().optional()}).parse(payload);
+      return reply.code(r.status===201?201:200).send(receipt);
+    }catch{return reply.code(502).send({error:'Draft handoff could not be verified. Retry safely.'});}
   });
   app.get('/api/jobs/:id/:file',async(req,reply)=>{
     const uid=auth(req,reply);if(!uid)return;const {id,file}=z.object({id:idSchema,file:z.enum(['video.mp4','poster.jpg','manifest.json','captions.srt'])}).parse(req.params);

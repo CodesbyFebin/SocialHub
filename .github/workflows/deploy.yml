@@ -11,6 +11,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+      - run: npm ci --prefix apps/socialhub && npm ci --prefix apps/factory
+      - run: npm test --prefix apps/socialhub && npm test --prefix apps/factory
+      - run: npm run build --prefix apps/socialhub && FACTORY_BASE=/factory/ npm run build --prefix apps/factory
+      - run: node --test tests/combined.test.mjs
       - name: Transfer source and start on preconfigured VPS
         env:
           HOSTINGER_HOST: ${{ secrets.HOSTINGER_HOST }}

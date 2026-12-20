@@ -194,6 +194,30 @@ export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?
   if(used+b.length>64*1024*1024)return reply.code(413).send({error:'Workspace media quota exceeded'});
   const id='media-'+randomUUID();db.prepare('INSERT INTO media VALUES(?,?,?,?,?)').run(id,u.id,mime,b,Date.now());return reply.code(201).send({id,mime});
  });
+ app.post('/api/factory/import',{bodyLimit:12_000_000,config:{rateLimit:{max:12,timeWindow:'1 minute'}}},async(req,reply)=>{
+  const u=userFor(req);
+  const data=safeParse(z.object({jobId:z.string().uuid(),platform:z.enum(platforms),caption:z.string().trim().min(1).max(5000),sha256:z.string().regex(/^[a-f0-9]{64}$/),duration:z.number().positive().max(91),video:z.string().max(11_200_000).regex(/^[A-Za-z0-9+/]+={0,2}$/)}).strict(),req.body);
+  const b=Buffer.from(data.video,'base64');
+  if(b.length<16||b.length>8*1024*1024||!validMedia('video/mp4',b)||createHash('sha256').update(b).digest('hex')!==data.sha256)return reply.code(400).send({error:'Invalid verified MP4 or exceeds 8 MiB'});
+  const postId='factory-'+data.jobId+'-'+data.platform;
+  const stateRow=db.prepare('SELECT state,revision FROM workspaces WHERE user_id=?').get(u.id) as any;
+  const state=persistSchema.parse(JSON.parse(stateRow.state));
+  const existing=state.userPosts.find(p=>p.id===postId);if(existing)return {id:postId,mediaId:existing.videoSrc,alreadyImported:true,status:'private-draft'};
+  if(state.userPosts.length>=250)return reply.code(409).send({error:'Workspace draft limit reached'});
+  const used=Number((db.prepare('SELECT coalesce(sum(length(bytes)),0) AS size FROM media WHERE user_id=?').get(u.id) as any).size);
+  if(used+b.length>64*1024*1024)return reply.code(413).send({error:'Workspace media quota exceeded'});
+  const mediaId='media-'+randomUUID();
+  state.userPosts.unshift({id:postId,author:state.profile.name,handle:state.profile.handle,platform:data.platform,time:new Date().toISOString(),caption:data.caption,videoSrc:mediaId,video:true,duration:Math.round(data.duration)+'s',category:'Factory',likes:0,shares:0,views:'0',comments:[],mine:true});
+  const checked=persistSchema.parse(state);
+  db.exec('BEGIN IMMEDIATE');try{
+   db.prepare('INSERT INTO media VALUES(?,?,?,?,?)').run(mediaId,u.id,'video/mp4',b,Date.now());
+   const changed=db.prepare('UPDATE workspaces SET state=?,revision=revision+1,updated_at=? WHERE user_id=? AND revision=?').run(JSON.stringify(checked),Date.now(),u.id,stateRow.revision);
+   if(!changed.changes)throw new Error('Concurrent workspace change');
+   db.exec('COMMIT');
+  }catch{db.exec('ROLLBACK');return reply.code(409).send({error:'Draft import failed. Reload workspace and retry.'});}
+  event(u,'factory.draft.imported','Imported verified local video as private draft',data.platform);
+  return reply.code(201).send({id:postId,mediaId,status:'private-draft'});
+ });
  app.get('/api/media/:id',async(req,reply)=>{
   const u=userFor(req);const row=db.prepare('SELECT mime,bytes FROM media WHERE id=? AND user_id=?').get((req.params as any).id,u.id) as any;
   if(!row)return reply.code(404).send({error:'Media not found'});
