@@ -26,7 +26,10 @@ test('one verified SocialHub session, separate account data, revoked access and 
  assert.match((await factory.inject({url:'/'})).body,/\/factory\/assets\//);
  const h={origin,'x-factory-request':'1',cookie:a};
  const invalid=await factory.inject({method:'POST',url:'/api/code2video',headers:h,payload:{title:'Bad',ratio:'vertical',scenes:[{heading:'x',body:'y',seconds:1,theme:'violet',shell:'arbitrary'}]}});assert.equal(invalid.statusCode,400);
- const compilation=await factory.inject({method:'POST',url:'/api/code2video',headers:h,payload:{title:'Unified code video',ratio:'vertical',scenes:[{heading:'Proof over promises',body:'One account and real rendering.',seconds:1,theme:'violet'}]}});
+ const program={title:'Unified CODEO video',ratio:'vertical',scenes:[{heading:'Proof over promises',body:'One account and real rendering.',seconds:1,theme:'violet',layout:'code',motion:'zoom'}]};
+ const created=await factory.inject({method:'POST',url:'/api/codeo/projects',headers:h,payload:{program}});assert.equal(created.statusCode,201,created.body);
+ assert.equal((await factory.inject({url:'/api/codeo/projects',headers:{cookie:b}})).json().length,0);
+ const compilation=await factory.inject({method:'POST',url:'/api/code2video',headers:h,payload:created.json().program});
  assert.equal(compilation.statusCode,201,compilation.body);const c=compilation.json();
  const submitted=await factory.inject({method:'POST',url:'/api/jobs',headers:h,payload:{...c,captions:'',audio:false}});assert.equal(submitted.statusCode,202,submitted.body);
  const jid=submitted.json().id;let j;
@@ -34,6 +37,8 @@ test('one verified SocialHub session, separate account data, revoked access and 
  assert.equal(j?.status,'completed',JSON.stringify(j));assert.equal(j.result.width,720);assert.equal(j.result.height,1280);
  assert.equal((await factory.inject({url:'/api/jobs/'+jid+'/video.mp4',headers:{cookie:b}})).statusCode,404);
  assert.equal((await factory.inject({url:'/api/jobs/'+jid+'/manifest.json',headers:{cookie:a}})).statusCode,200);
+ assert.equal((await factory.inject({url:'/api/jobs/'+jid+'/contact-sheet.jpg',headers:{cookie:a}})).statusCode,200);
+ assert.equal((await factory.inject({url:'/api/jobs/'+jid+'/contact-sheet.jpg',headers:{cookie:b}})).statusCode,404);
  const body={platform:'TikTok',caption:'Code2Video private draft',confirm:true};
  assert.equal((await factory.inject({method:'POST',url:'/api/jobs/'+jid+'/socialhub-draft',headers:{...h,cookie:b},payload:body})).statusCode,404);
  const handoff=await factory.inject({method:'POST',url:'/api/jobs/'+jid+'/socialhub-draft',headers:h,payload:body});assert.equal(handoff.statusCode,201,handoff.body);

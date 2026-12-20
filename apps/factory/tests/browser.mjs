@@ -47,6 +47,15 @@ try{
   await page.getByRole('button',{name:'Production Studio',exact:true}).click();
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
   if(process.env.SCREENSHOT_DIR)await page.screenshot({path:join(process.env.SCREENSHOT_DIR,'factory-mobile.png'),fullPage:true});
+  await page.getByRole('button',{name:'Menu',exact:true}).click();
+  await page.getByRole('button',{name:'Code2Video',exact:true}).click();
+  await page.getByRole('heading',{name:'Code2Video',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Code walkthrough',exact:true}).click();
+  await page.getByRole('button',{name:'Save CODEO project'}).click();
+  await page.getByText('Private CODEO project saved.').waitFor();
+  await page.getByRole('link',{name:'Scene SRT'}).waitFor();
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
+  if(process.env.SCREENSHOT_DIR)await page.screenshot({path:join(process.env.SCREENSHOT_DIR,'codeo-mobile.png'),fullPage:true});
   assert.deepEqual(errors,[]);
   console.log('PASS: Chromium registration, local NLP, actual upload, private draft, FFmpeg render, browser playback metadata, mobile layout and no JavaScript errors.');
 }finally{await browser?.close();await app.close();await rm(dir,{recursive:true,force:true})}

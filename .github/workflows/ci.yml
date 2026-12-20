@@ -11,7 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         app: [socialhub, factory]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: apps/${{ matrix.app }}
@@ -29,7 +29,7 @@ jobs:
       - run: npm run test:browser
       - run: npm audit --audit-level=high
   combined:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -42,3 +42,20 @@ jobs:
       - run: cd apps/factory && npx playwright install --with-deps chromium
       - run: node tests/combined-browser.mjs
       - run: DOMAIN=ci.example.invalid TOKEN_VAULT_KEY=build-only docker compose build
+
+  github-live:
+    # Explicit live API gate; no injected transport or generated repo metadata.
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/factory
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/factory/package-lock.json
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+      - run: npm ci
+      - run: node tests/codeo-live.mjs

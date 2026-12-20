@@ -24,12 +24,14 @@ test('real authentication, isolated media, render, verification, range delivery 
   assert.equal((await app.inject({method:'DELETE',url:'/api/assets/'+still.id,headers:a})).statusCode,409);
   assert.equal((await app.inject({method:'POST',url:'/api/jobs',headers:b,payload:input})).statusCode,404);
   const enqueue=await app.inject({method:'POST',url:'/api/jobs',headers:a,payload:input});assert.equal(enqueue.statusCode,202,enqueue.body);const id=enqueue.json().id;
-  let job:any;for(let i=0;i<160;i++){job=(await app.inject({url:'/api/jobs',headers:a})).json()[0];if(['completed','failed'].includes(job.status))break;await new Promise(r=>setTimeout(r,250))}
+  let job:any;for(let i=0;i<90;i++){const poll=await app.inject({url:'/api/jobs',headers:a});assert.equal(poll.statusCode,200,poll.body);job=poll.json().find((j:any)=>j.id===id);assert.ok(job,'Queued job missing');if(['completed','failed'].includes(job.status))break;await new Promise(r=>setTimeout(r,750))}
   assert.equal(job.status,'completed',JSON.stringify(job));assert.equal(job.result.width,720);assert.equal(job.result.height,1280);assert.match(job.result.sha256,/^[a-f0-9]{64}$/);assert.equal(job.progress,100);assert.equal(job.result.voiceover.engine,'libflite');
   const output=join(dir,'db','jobs',id,'video.mp4');assert.equal((await probe(output,{kind:'video',format:'mov'})).audio,true);
   assert.equal((await app.inject({url:'/api/jobs/'+id+'/video.mp4',headers:b})).statusCode,404);
   const range=await app.inject({url:'/api/jobs/'+id+'/video.mp4',headers:{...a,range:'bytes=0-31'}});assert.equal(range.statusCode,206);assert.equal(range.rawPayload.length,32);
   assert.equal((await app.inject({url:'/api/jobs/'+id+'/poster.jpg',headers:a})).statusCode,200);
+  assert.equal((await app.inject({url:'/api/jobs/'+id+'/contact-sheet.jpg',headers:a})).statusCode,200);
+  assert.equal((await app.inject({url:'/api/jobs/'+id+'/contact-sheet.jpg',headers:b})).statusCode,404);
   assert.equal((await app.inject({url:'/api/jobs/'+id+'/captions.srt',headers:a})).statusCode,200);
   assert.equal((await app.inject({url:'/api/jobs/'+id+'/manifest.json',headers:a})).json().sha256,job.result.sha256);
   await app.close();app=await createApp({dataDir:join(dir,'db'),origin,production:false});assert.equal((await app.inject({url:'/api/jobs',headers:a})).json()[0].status,'completed');

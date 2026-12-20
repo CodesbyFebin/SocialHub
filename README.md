@@ -6,6 +6,8 @@ SocialHub's north star is a consent-first content production and distribution pi
 
 ## Current release
 
+- [CODEO Studio](docs/CODEO-INTEGRATION.md): dedicated authenticated code-to-video section, public GitHub repo scan with a persisted source snapshot, editable scene code, true FFmpeg motion clips, scene SRT, verified contact sheet, private draft handoff. The independent CODEO project is unchanged.
+
 - `/` SocialHub 2.0: private drafts, media, account connections and official provider identity checks. Telegram text sending only when explicitly confirmed and a real bot/chat is authorized.
 - `/factory/` AI Shorts & Video Factory 2.0: local extractive NLP, genuine optional OpenAI or private Ollama text generation, FFmpeg rendering and offline English voiceover; private drafts, planner, clip editing and verified output.
 - Single login in the combined deployment. Factory verifies the SocialHub session server-side for each protected request; shared-mode registration/login endpoints are rejected. No cross-provider credential sharing.

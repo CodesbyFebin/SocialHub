@@ -69,25 +69,29 @@ export async function render(dir:string,input:RenderInput,assets:Map<string,{pat
     // Image inputs are looped from the stored, validated bytes. No user filenames or filter syntax.
     const args=[...base,'-protocol_whitelist','file,pipe',...(a.info.kind==='image'?['-stream_loop','-1']:['-ss',String(clip.start)]),'-f',a.info.format,'-i',a.path];
     const useAudio=input.audio&&a.info.audio;
-    if(!useAudio)args.push('-f','lavfi','-i','anullsrc=r=48000:cl=stereo');
-    args.push('-map','0:v:0','-map',useAudio?'0:a:0':'1:a:0','-vf',`scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,fps=30,format=yuv420p`,'-af','apad','-t',String(clip.duration),'-c:v','libx264','-threads','2','-preset','veryfast','-crf','23','-maxrate','4M','-bufsize','8M','-c:a','aac','-ar','48000','-ac','2','-b:a','128k','-movflags','+faststart',name);
+    if(!useAudio)args.push('-f','lavfi','-i','anullsrc=r=48000:cl=stereo:d='+String(clip.duration));
+    args.push('-map','0:v:0','-map',useAudio?'0:a:0':'1:a:0','-vf',`scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,fps=30,format=yuv420p`,'-af','apad=whole_dur='+String(clip.duration),'-t',String(clip.duration),'-c:v','libx264','-threads','2','-preset','veryfast','-crf','23','-maxrate','4M','-bufsize','8M','-c:a','aac','-ar','48000','-ac','2','-b:a','128k','-movflags','+faststart',name);
     await command('ffmpeg',args,{cwd:dir,timeout:Math.min(300000,30000+clip.duration*5000)});
   }
   await writeFile(join(dir,'concat.txt'),names.map(n=>"file '"+n+"'").join('\n')+'\n');
   update('Joining clips and applying captions',75);
   const voice=Boolean(input.narration.trim());
   const finalArgs=[...base,'-f','concat','-safe','1','-i','concat.txt'];
-  if(voice)finalArgs.push('-i','narration.wav','-filter_complex','[0:a]volume=0.20[a];[1:a]apad[n];[a][n]amix=inputs=2:duration=first:normalize=0[out]','-map','0:v:0','-map','[out]');
+  if(voice)finalArgs.push('-i','narration.wav','-filter_complex',`[0:a]atrim=duration=${total},volume=0.20[a];[1:a]apad=whole_dur=${total},atrim=duration=${total}[n];[a][n]amix=inputs=2:duration=shortest:normalize=0[out]`,'-map','0:v:0','-map','[out]');
   if(srt)finalArgs.push('-vf',"subtitles=captions.srt:force_style='FontName=DejaVu Sans,FontSize=20,Outline=2,Alignment=2,MarginV=25'",'-c:v','libx264','-threads','2','-preset','veryfast','-crf','23','-maxrate','4M','-bufsize','8M');
   else finalArgs.push('-c:v','copy');
   finalArgs.push(...(voice?['-c:a','aac','-b:a','128k','-ar','48000','-ac','2']:['-c:a','copy']),'-t',String(total),'-movflags','+faststart','video.mp4');
-  await command('ffmpeg',finalArgs,{cwd:dir,timeout:480000});
+  await command('ffmpeg',finalArgs,{cwd:dir,timeout:Math.min(480000,45000+total*5000)});
   update('Checking exported media',92);
   const path=join(dir,'video.mp4'),info=await probe(path,{format:'mov',kind:'video'});
   if(info.width!==w||info.height!==h||Math.abs(info.duration-total)>0.5)throw new Error('Export verification failed.');
   await command('ffmpeg',[...base,'-i','video.mp4','-frames:v','1','-q:v','3','poster.jpg'],{cwd:dir});
+  // Six sampled frames from the verified output, not guessed visual scores.
+  const sheet='contact-sheet.jpg';
+  await command('ffmpeg',[...base,'-i','video.mp4','-vf',`fps=${6/total},scale=240:240:force_original_aspect_ratio=decrease,pad=240:240:(ow-iw)/2:(oh-ih)/2:color=0x101018,tile=3x2:padding=4:margin=4`,'-frames:v','1','-q:v','3',sheet],{cwd:dir,timeout:30000});
+  const sheetInfo=await probe(join(dir,sheet),{kind:'image',format:'jpeg_pipe'});
   for(const n of [...names,'concat.txt','narration.txt','narration.wav'])await rm(join(dir,n),{force:true});
-  const manifest={version:2,engine:'FFmpeg',title:input.title,ratio:input.ratio,source:input.clips,voiceover:input.narration.trim()?{engine:'libflite',voice:input.voice,language:'English'}:null,captionTiming:srt?'estimated equal intervals (not speech recognition)':'none',...info,bytes:(await stat(path)).size,sha256:await hash(path)};
+  const manifest={version:2,engine:'FFmpeg',title:input.title,ratio:input.ratio,source:input.clips,voiceover:input.narration.trim()?{engine:'libflite',voice:input.voice,language:'English'}:null,captionTiming:srt?'estimated equal intervals (not speech recognition)':'none',...info,bytes:(await stat(path)).size,sha256:await hash(path),contactSheet:{width:sheetInfo.width,height:sheetInfo.height,bytes:(await stat(join(dir,sheet))).size,sha256:await hash(join(dir,sheet))}};
   await writeFile(join(dir,'manifest.json'),JSON.stringify(manifest,null,2));
   return manifest;
 }

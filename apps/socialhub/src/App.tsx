@@ -201,7 +201,7 @@ export default function App({initial,account,connections,onConnections,onSignOut
   return (
     <div data-safe-area-inset-root className="min-h-screen overflow-x-clip" style={{ boxSizing: 'border-box', paddingTop: 'var(--safe-area-inset-top)', background: 'var(--bg)' }}>
       <div className="max-w-[1280px] mx-auto px-4 py-2 flex gap-3 items-center justify-between text-xs text-zinc-400" role="status">
-      <div className="flex flex-wrap gap-2"><a className="text-pink-300" href="/factory/">Content Factory</a><button className="text-pink-300 flex items-center gap-1" onClick={()=>setView('pipeline')}><CalendarDays size={14}/> Pipeline</button></div><span>{demo?'SAMPLE PREVIEW · synthetic content, no persistence':'PRIVATE WORKSPACE · local drafts and approved delivery'} · {status}</span>
+      <div className="flex flex-wrap gap-2"><a className="text-pink-300" href="/factory/">Content Factory</a><a className="text-pink-300" href="/factory/#codeo">CODEO Studio</a><button className="text-pink-300 flex items-center gap-1" onClick={()=>setView('pipeline')}><CalendarDays size={14}/> Pipeline</button></div><span>{demo?'SAMPLE PREVIEW · synthetic content, no persistence':'PRIVATE WORKSPACE · local drafts and approved delivery'} · {status}</span>
       <button className="text-pink-300" onClick={leave}>{demo?'Exit sample':'Sign out'}</button>
     </div>
     {error&&<div className="p-3 text-sm bg-red-950 text-red-200" role="alert">{error} <button className="underline" onClick={retry}>Retry</button> · <button className="underline" onClick={exportLocal}>Export unsaved</button> · <button onClick={()=>location.reload()} className="underline">Reload</button></div>}

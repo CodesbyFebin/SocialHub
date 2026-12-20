@@ -8,7 +8,8 @@ import {writeFile,rm,statfs,stat,readFile} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
 import {z} from 'zod';
 import {analyze,generateScript,generateLocalScript} from './ai.ts';
-import {sceneProgram,compileScene} from './code2video.ts';
+import {sceneProgram,compileSceneMedia,type SceneProgram} from './code2video.ts';
+import {parseRepository,scanPublicRepository,repositoryProgram,storyboardSrt,RepositoryError,type RepoSnapshot} from './codeo.ts';
 import {command,detect,probe,render,renderSchema,makeSrt,type MediaInfo,type RenderInput} from './media.ts';
 
 const scryptAsync=promisify(scrypt);
@@ -28,6 +29,8 @@ export async function createApp(config:Config){
   CREATE TABLE IF NOT EXISTS assets(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),name TEXT NOT NULL,info TEXT NOT NULL,bytes INTEGER NOT NULL,created INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),input TEXT NOT NULL,status TEXT NOT NULL,stage TEXT NOT NULL,progress INTEGER NOT NULL,created INTEGER NOT NULL,result TEXT,error TEXT);
   CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),content TEXT NOT NULL,created INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS codeo_projects(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,program TEXT NOT NULL,source TEXT,revision INTEGER NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS codeo_owner ON codeo_projects(user_id,updated);
   CREATE INDEX IF NOT EXISTS jobs_owner ON jobs(user_id,created); CREATE INDEX IF NOT EXISTS assets_owner ON assets(user_id,created);
   UPDATE jobs SET status='failed',stage='Interrupted',error='Server restarted during rendering. Submit again.' WHERE status IN ('queued','running');
   DELETE FROM sessions WHERE expires < unixepoch()*1000;`);
@@ -90,7 +93,7 @@ export async function createApp(config:Config){
   let mediaReady=false,ttsReady=false;try{const enc=await command('ffmpeg',['-hide_banner','-encoders'],{timeout:5000});const filters=await command('ffmpeg',['-hide_banner','-filters'],{timeout:5000});await command('ffprobe',['-version'],{timeout:5000});ttsReady=filters.includes('flite');mediaReady=enc.includes('libx264')&&enc.includes('aac')&&filters.includes('subtitles')}catch{}
   const externalAI=Boolean(config.openaiKey&&config.openaiModel),localModel=Boolean(config.ollamaOrigin&&config.ollamaModel);
   app.get('/api/health',async(_req,reply)=>reply.code(mediaReady?200:503).send({status:mediaReady?'ready':'media-unavailable',ffmpeg:mediaReady}));
-  app.get('/api/capabilities',async(req,reply)=>{if(!auth(req,reply))return;return {ffmpeg:mediaReady,localAnalysis:true,tts:ttsReady,externalAI,externalModel:externalAI?config.openaiModel:null,localModel:localModel?config.ollamaModel:null,registrationKeyRequired:Boolean(config.invite),maxDuration:90,maxUploadMiB:32}});
+  app.get('/api/capabilities',async(req,reply)=>{if(!auth(req,reply))return;return {ffmpeg:mediaReady,localAnalysis:true,tts:ttsReady,externalAI,externalModel:externalAI?config.openaiModel:null,localModel:localModel?config.ollamaModel:null,registrationKeyRequired:Boolean(config.invite),maxDuration:90,maxUploadMiB:32,codeo:{publicGitHubScan:true,layouts:['card','title','code','metric'],motion:['still','zoom'],maxProjects:50}}});
   app.post('/api/analyze',async(req,reply)=>{if(!auth(req,reply))return;const body=z.object({text:z.string().trim().min(10).max(10000)}).parse(req.body);return analyze(body.text)});
   app.post('/api/generate',{config:{rateLimit:{max:5,timeWindow:'1 minute'}}},async(req,reply)=>{
     if(!auth(req,reply))return;
@@ -102,6 +105,59 @@ export async function createApp(config:Config){
   app.get('/api/drafts',async(req,reply)=>{const uid=auth(req,reply);if(!uid)return;return db.prepare('SELECT * FROM drafts WHERE user_id=? ORDER BY created DESC').all(uid).map(r=>({id:r.id,created:r.created,...JSON.parse(String(r.content))}))});
   app.post('/api/drafts',async(req,reply)=>{const uid=auth(req,reply);if(!uid)return;const d=draftSchema.parse(req.body);if(Number(db.prepare('SELECT count(*) n FROM drafts WHERE user_id=?').get(uid)?.n)>=100)return reply.code(409).send({error:'Draft limit reached.'});for(const c of d.clips)if(!db.prepare('SELECT id FROM assets WHERE id=? AND user_id=?').get(c.assetId,uid))return reply.code(404).send({error:'Asset not found.'});const id=randomUUID(),created=Date.now();db.prepare('INSERT INTO drafts VALUES(?,?,?,?)').run(id,uid,JSON.stringify(d),created);return reply.code(201).send({id,created,...d})});
   app.delete('/api/drafts/:id',async(req,reply)=>{const uid=auth(req,reply);if(!uid)return;const id=idSchema.parse((req.params as {id:string}).id);if(!db.prepare('DELETE FROM drafts WHERE id=? AND user_id=?').run(id,uid).changes)return reply.code(404).send({error:'Not found.'});return {ok:true}});
+  // CODEO projects have their own durable owner/revision boundary; the source
+  // snapshot is server-created from the real public API, never client asserted.
+  const project=(r:Row)=>({id:r.id,program:JSON.parse(r.program),source:r.source?JSON.parse(r.source):null,revision:r.revision,created:r.created,updated:r.updated});
+  const projectCount=(uid:string)=>Number(db.prepare('SELECT count(*) n FROM codeo_projects WHERE user_id=?').get(uid)?.n);
+  const insertProject=(uid:string,program:SceneProgram,source:RepoSnapshot|null)=>{
+    const id=randomUUID(),t=Date.now();
+    db.prepare('INSERT INTO codeo_projects VALUES(?,?,?,?,0,?,?)').run(id,uid,JSON.stringify(program),source?JSON.stringify(source):null,t,t);
+    return project(db.prepare('SELECT * FROM codeo_projects WHERE id=?').get(id)!);
+  };
+  app.get('/api/codeo/projects',async(req,reply)=>{const uid=auth(req,reply);if(!uid)return;return db.prepare('SELECT * FROM codeo_projects WHERE user_id=? ORDER BY updated DESC LIMIT 50').all(uid).map(project)});
+  app.post('/api/codeo/projects',async(req,reply)=>{
+    const uid=auth(req,reply);if(!uid)return;const {program}=z.object({program:sceneProgram}).strict().parse(req.body);
+    if(projectCount(uid)>=50)return reply.code(409).send({error:'CODEO project limit reached.'});
+    return reply.code(201).send(insertProject(uid,program,null));
+  });
+  let scanning=false;
+  app.post('/api/codeo/scan',{config:{rateLimit:{max:4,timeWindow:'1 minute'}}},async(req,reply)=>{
+    const uid=auth(req,reply);if(!uid)return;
+    const data=z.object({url:z.string().max(220),ratio:z.enum(['vertical','landscape','square']),duration:z.union([z.literal(30),z.literal(60),z.literal(90)])}).strict().parse(req.body);
+    try{parseRepository(data.url)}catch(e){return reply.code(400).send({error:(e as Error).message});}
+    if(projectCount(uid)>=50)return reply.code(409).send({error:'CODEO project limit reached.'});
+    if(scanning)return reply.code(429).send({error:'Repository scanner busy; retry shortly.'});
+    scanning=true;
+    try{
+      const source=await scanPublicRepository(data.url);
+      if(projectCount(uid)>=50)return reply.code(409).send({error:'CODEO project limit reached.'});
+      return reply.code(201).send(insertProject(uid,repositoryProgram(source,data.ratio,data.duration),source));
+    }catch(e){return reply.code(e instanceof RepositoryError?e.status:502).send({error:e instanceof RepositoryError?e.message:'Unable to verify repository scan.'});}
+    finally{scanning=false;}
+  });
+  app.put('/api/codeo/projects/:id',async(req,reply)=>{
+    const uid=auth(req,reply);if(!uid)return;
+    const {id}=z.object({id:idSchema}).parse(req.params),data=z.object({revision:z.number().int().nonnegative(),program:sceneProgram}).strict().parse(req.body);
+    const row=db.prepare('SELECT revision FROM codeo_projects WHERE user_id=? AND id=?').get(uid,id);
+    if(!row)return reply.code(404).send({error:'CODEO project not found.'});
+    if(row.revision!==data.revision)return reply.code(409).send({error:'Project changed in another editor. Reload its saved version.'});
+    db.prepare('UPDATE codeo_projects SET program=?,revision=revision+1,updated=? WHERE id=? AND user_id=? AND revision=?').run(JSON.stringify(data.program),Date.now(),id,uid,data.revision);
+    return project(db.prepare('SELECT * FROM codeo_projects WHERE id=? AND user_id=?').get(id,uid)!);
+  });
+  app.delete('/api/codeo/projects/:id',async(req,reply)=>{
+    const uid=auth(req,reply);if(!uid)return;
+    const {id}=z.object({id:idSchema}).parse(req.params);
+    if(!db.prepare('DELETE FROM codeo_projects WHERE user_id=? AND id=?').run(uid,id).changes)return reply.code(404).send({error:'CODEO project not found.'});
+    return {ok:true};
+  });
+  app.get('/api/codeo/projects/:id/:file',async(req,reply)=>{
+    const uid=auth(req,reply);if(!uid)return;
+    const {id,file}=z.object({id:idSchema,file:z.enum(['program.json','storyboard.srt'])}).parse(req.params);
+    const row=db.prepare('SELECT program,source FROM codeo_projects WHERE user_id=? AND id=?').get(uid,id);
+    if(!row)return reply.code(404).send({error:'CODEO project not found.'});
+    reply.header('Content-Disposition','attachment; filename="'+file+'"');
+    return file==='storyboard.srt'?reply.type('application/octet-stream').send(storyboardSrt(sceneProgram.parse(JSON.parse(String(row.program))))):reply.type('application/json').send({program:JSON.parse(String(row.program)),source:row.source?JSON.parse(String(row.source)):null});
+  });
   function asset(row:Row){return {id:row.id,name:row.name,bytes:row.bytes,created:row.created,...JSON.parse(row.info)}}
   function job(row:Row){return {id:row.id,input:JSON.parse(row.input),status:row.status,stage:row.stage,progress:row.progress,created:row.created,result:row.result?JSON.parse(row.result):null,error:row.error}}
   app.get('/api/assets',async(req,reply)=>{const id=auth(req,reply);if(!id)return;return db.prepare('SELECT * FROM assets WHERE user_id=? ORDER BY created DESC').all(id).map(asset)});
@@ -112,13 +168,16 @@ export async function createApp(config:Config){
     if(uploadBusy)return reply.code(429).send({error:'Media compilation busy.'});
     const count=Number(db.prepare('SELECT count(*) n FROM assets WHERE user_id=?').get(uid)?.n);
     if(count+program.scenes.length>40)return reply.code(409).send({error:'Asset limit reached.'});
-    const storage=await statfs(root);if(storage.bavail*storage.bsize<128*1024**2)return reply.code(507).send({error:'Insufficient disk space.'});
+    const storage=await statfs(root);if(storage.bavail*storage.bsize<512*1024**2)return reply.code(507).send({error:'Insufficient disk space.'});
     if(uploadBusy)return reply.code(429).send({error:'Media compilation busy.'});uploadBusy=true;
     const created:{id:string;name:string;info:MediaInfo;bytes:number;duration:number}[]=[];const paths:string[]=[];
     try{
-      for(const scene of program.scenes){const id=randomUUID(),path=join(assetsDir,id);paths.push(path);const info=await compileScene(scene,program.ratio,path);const bytes=(await stat(path)).size;created.push({id,name:scene.heading+'.png',info,bytes,duration:scene.seconds});}
-      const used=Number(db.prepare('SELECT COALESCE(sum(bytes),0) n FROM assets').get()?.n);
-      if(used+created.reduce((n,a)=>n+a.bytes,0)>maxStorage)throw new Error('Storage limit.');
+      if(Number(db.prepare('SELECT count(*) n FROM assets WHERE user_id=?').get(uid)?.n)+program.scenes.length>40)return reply.code(409).send({error:'Asset limit reached.'});
+      const usedStorage=()=>Number(db.prepare('SELECT COALESCE(sum(bytes),0) n FROM assets').get()?.n)+db.prepare("SELECT result FROM jobs WHERE status='completed'").all().reduce((n,r)=>n+Number(JSON.parse(String(r.result)).bytes??0),0)+Number(db.prepare("SELECT count(*) n FROM jobs WHERE status IN ('queued','running')").get()?.n)*128*1024**2;
+      // Reserve a conservative maximum for generated motion assets before rendering.
+      if(usedStorage()+program.scenes.reduce((n,x)=>n+(x.motion==='zoom'?Math.ceil(x.seconds*600000)+1024**2:1024**2),0)>maxStorage)return reply.code(409).send({error:'Storage limit reached.'});
+      for(const scene of program.scenes){const id=randomUUID(),path=join(assetsDir,id);paths.push(path);const info=await compileSceneMedia(scene,program.ratio,path);const bytes=(await stat(path)).size;created.push({id,name:scene.heading+(info.kind==='video'?'.mp4':'.png'),info,bytes,duration:scene.seconds});}
+      if(usedStorage()+created.reduce((n,a)=>n+a.bytes,0)>maxStorage)throw new Error('Storage limit.');
       db.exec('BEGIN IMMEDIATE');try{for(const a of created)db.prepare('INSERT INTO assets VALUES(?,?,?,?,?,?)').run(a.id,uid,a.name,JSON.stringify(a.info),a.bytes,Date.now());db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e;}
       return reply.code(201).send({title:program.title,ratio:program.ratio,clips:created.map(x=>({assetId:x.id,start:0,duration:x.duration}))});
     }catch{await Promise.all(paths.map(x=>rm(x,{force:true})));return reply.code(422).send({error:'Scene compilation failed; check FFmpeg fonts and storage.'});}
@@ -196,10 +255,10 @@ export async function createApp(config:Config){
     }catch{return reply.code(502).send({error:'Draft handoff could not be verified. Retry safely.'});}
   });
   app.get('/api/jobs/:id/:file',async(req,reply)=>{
-    const uid=auth(req,reply);if(!uid)return;const {id,file}=z.object({id:idSchema,file:z.enum(['video.mp4','poster.jpg','manifest.json','captions.srt'])}).parse(req.params);
+    const uid=auth(req,reply);if(!uid)return;const {id,file}=z.object({id:idSchema,file:z.enum(['video.mp4','poster.jpg','contact-sheet.jpg','manifest.json','captions.srt'])}).parse(req.params);
     if(!db.prepare("SELECT id FROM jobs WHERE id=? AND user_id=? AND status='completed'").get(id,uid))return reply.code(404).send({error:'Not found.'});
     const path=join(jobsDir,id,file);if(!existsSync(path))return reply.code(404).send({error:'Not found.'});const size=statSync(path).size;
-    const mime={'video.mp4':'video/mp4','poster.jpg':'image/jpeg','manifest.json':'application/json','captions.srt':'application/octet-stream'}[file];reply.type(mime).header('Accept-Ranges','bytes');
+    const mime={'video.mp4':'video/mp4','poster.jpg':'image/jpeg','contact-sheet.jpg':'image/jpeg','manifest.json':'application/json','captions.srt':'application/octet-stream'}[file];reply.type(mime).header('Accept-Ranges','bytes');
     if(file==='captions.srt'||file==='manifest.json')reply.header('Content-Disposition','attachment; filename="'+file+'"');
     const range=req.headers.range;if(range){const m=/^bytes=(\d+)-(\d*)$/.exec(range);const begin=m?Number(m[1]):-1,end=m?(m[2]?Math.min(Number(m[2]),size-1):size-1):-1;if(!Number.isSafeInteger(begin)||!Number.isSafeInteger(end)||begin<0||begin>=size||end<begin)return reply.code(416).header('Content-Range','bytes */'+size).send();return reply.code(206).header('Content-Range',`bytes ${begin}-${end}/${size}`).header('Content-Length',end-begin+1).send(createReadStream(path,{start:begin,end}));}
     return reply.header('Content-Length',size).send(createReadStream(path));
