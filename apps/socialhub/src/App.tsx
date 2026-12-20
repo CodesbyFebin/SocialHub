@@ -1,16 +1,17 @@
 import type {Persist,Post,Story,CommentT,Msg,Chat,Person,Notif,Platform} from '../shared/schema.ts';
-import {initialState} from '../shared/schema.ts';
+import {initialState,platforms} from '../shared/schema.ts';
 import * as samples from './samples';
 import {api,mediaSrc,uploadMedia,useWorkspaceSave} from './client';
 import type {Account,Snapshot,ConnectionInfo} from './client';
 import {ConnectionsPanel} from './Connections';
+import {PipelinePanel} from './Pipeline';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Home, Compass, MessageCircle, Bell, Search, Plus, Heart, Bookmark, Share2, Repeat2,
   Play, Pause, Volume2, VolumeX, X, ChevronLeft, ChevronRight, MoreHorizontal, Send,
   Smile, Link2, EyeOff, Flag, Trash2, Edit3, Check, Users, Radio, BadgeCheck, Clapperboard,
   Image as ImageIcon, Type, RotateCcw, Forward, AtSign, Settings, LogOut,
-  Mail, Lock, Loader2, CheckCircle2, XCircle, RefreshCw,
+  Mail, Lock, Loader2, CheckCircle2, XCircle, RefreshCw, CalendarDays,
 } from 'lucide-react';
 import parisImg from './assets/1ccb586917c3af4a-image_9f4031d53d9d.webp';
 import phoneImg from './assets/6114c362f134dcc5-image_c930bf7d4c76.webp';
@@ -25,13 +26,20 @@ const IMAGE_LIST = [
   { id: 'studio', label: 'Creator studio', src: studioImg },
 ];
 
-const PLATFORMS: Platform[] = ['Instagram', 'YouTube', 'Facebook', 'Twitter', 'Telegram'];
+const PLATFORMS = [...platforms];
 const PLATFORM_STYLE: Record<Platform, { grad: string; short: string; color: string }> = {
   Instagram: { grad: 'linear-gradient(45deg,#f09433,#e6683c,#dc2743,#cc2366,#bc1888)', short: 'IG', color: '#e1306c' },
   YouTube: { grad: 'linear-gradient(45deg,#ff0000,#cc0000)', short: 'YT', color: '#ff2e2e' },
   Facebook: { grad: 'linear-gradient(45deg,#1877f2,#0d5bd6)', short: 'FB', color: '#2b8cff' },
   Twitter: { grad: 'linear-gradient(45deg,#1da1f2,#14171a)', short: 'X', color: '#e7e9ea' },
   Telegram: { grad: 'linear-gradient(45deg,#37aee2,#1e96c8)', short: 'TG', color: '#37aee2' },
+  TikTok: { grad: 'linear-gradient(45deg,#25f4ee,#000000 55%,#fe2c55)', short: 'TT', color: '#fe2c55' },
+  LinkedIn: { grad: 'linear-gradient(45deg,#0a66c2,#004182)', short: 'IN', color: '#0a66c2' },
+  Pinterest: { grad: 'linear-gradient(45deg,#e60023,#ad081b)', short: 'PIN', color: '#e60023' },
+  Threads: { grad: 'linear-gradient(45deg,#444,#000)', short: 'TH', color: '#d4d4d8' },
+  Reddit: { grad: 'linear-gradient(45deg,#ff4500,#cc3700)', short: 'RD', color: '#ff4500' },
+  WhatsApp: { grad: 'linear-gradient(45deg,#25d366,#128c7e)', short: 'WA', color: '#25d366' },
+  Discord: { grad: 'linear-gradient(45deg,#5865f2,#404eed)', short: 'DC', color: '#5865f2' },
 };
 const GRADIENTS = [
   'linear-gradient(135deg,#667eea,#764ba2)', 'linear-gradient(135deg,#f093fb,#f5576c)',
@@ -59,7 +67,7 @@ function PlatformBadge({ platform }: { platform: Platform }) {
   return <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full text-white" style={{ background: s.grad }}>{s.short} {platform === 'Twitter' ? 'X' : platform}</span>;
 }
 
-type View = 'home' | 'explore' | 'messages' | 'profile';
+type View = 'home' | 'explore' | 'messages' | 'profile' | 'pipeline';
 
 export default function App({initial,account,connections,onConnections,onSignOut,onSample,demo=false}:{initial:Snapshot;account:Account;connections:ConnectionInfo[];onConnections:(items:ConnectionInfo[])=>void;onSignOut:()=>void;onSample:()=>void;demo?:boolean}) {
   const {persist,setPersist,status,error,retry,exportLocal}=useWorkspaceSave(initial,demo);
@@ -193,7 +201,7 @@ export default function App({initial,account,connections,onConnections,onSignOut
   return (
     <div data-safe-area-inset-root className="min-h-screen overflow-x-clip" style={{ boxSizing: 'border-box', paddingTop: 'var(--safe-area-inset-top)', background: 'var(--bg)' }}>
       <div className="max-w-[1280px] mx-auto px-4 py-2 flex gap-3 items-center justify-between text-xs text-zinc-400" role="status">
-      <a className="text-pink-300" href="/factory/">Content Factory</a><span>{demo?'SAMPLE PREVIEW · synthetic content, no persistence':'PRIVATE WORKSPACE · local drafts, no automatic publishing'} · {status}</span>
+      <div className="flex flex-wrap gap-2"><a className="text-pink-300" href="/factory/">Content Factory</a><button className="text-pink-300 flex items-center gap-1" onClick={()=>setView('pipeline')}><CalendarDays size={14}/> Pipeline</button></div><span>{demo?'SAMPLE PREVIEW · synthetic content, no persistence':'PRIVATE WORKSPACE · local drafts and approved delivery'} · {status}</span>
       <button className="text-pink-300" onClick={leave}>{demo?'Exit sample':'Sign out'}</button>
     </div>
     {error&&<div className="p-3 text-sm bg-red-950 text-red-200" role="alert">{error} <button className="underline" onClick={retry}>Retry</button> · <button className="underline" onClick={exportLocal}>Export unsaved</button> · <button onClick={()=>location.reload()} className="underline">Reload</button></div>}
@@ -223,7 +231,7 @@ export default function App({initial,account,connections,onConnections,onSignOut
               <span className="hidden sm:flex gap-1" aria-hidden>
                 {PLATFORMS.map((p) => <span key={p} className={`w-2 h-2 rounded-full ${isConn(p) ? 'animate-pulse' : ''}`} style={{ background: isConn(p) ? PLATFORM_STYLE[p].grad : '#3f3f46' }} />)}
               </span>
-              <span className="text-[11px] font-extrabold text-emerald-400">{connectedCount}/5</span>
+              <span className="text-[11px] font-extrabold text-emerald-400">{connectedCount}/{PLATFORMS.length}</span>
             </button>
           ) : (
             <button onClick={() => setConnectOpen(true)} className="flex items-center gap-1.5 shrink-0 grad-bg text-white text-xs sm:text-sm font-bold px-3 sm:px-4 py-2 rounded-full whitespace-nowrap">
@@ -273,6 +281,7 @@ export default function App({initial,account,connections,onConnections,onSignOut
 
         {/* Main column */}
         <main className="flex-1 min-w-0 max-w-[640px] mx-auto w-full px-3 sm:px-4 pb-28 lg:pb-10">
+          {view === 'pipeline' && <PipelinePanel demo={demo} connections={connections} drafts={persist.userPosts} saveStatus={status}/> }
           {view === 'home' && (
             <HomeView {...{ query, searchPeople, searchTags, contentChip, setContentChip, platformTab, setPlatformTab, feedPosts, stories, persist, goSearch,
               hasGmail, connectedCount, activeEmail: activeAccount?.email, isAvail, PEOPLE, TRENDING, GROUPS, CHANNELS, demo,
@@ -481,10 +490,10 @@ function HomeView(props: any) {
           <span className="relative">
             <Avatar name={persist.profile.name} size={60} />
             {hasGmail
-              ? <span className="absolute -bottom-1 -right-1 min-w-6 h-6 px-1 rounded-full grad-bg text-white flex items-center justify-center border-2 text-[10px] font-extrabold" style={{ borderColor: 'var(--bg)' }} title={`${connectedCount} of 5 platforms connected`}>{connectedCount}/5</span>
+              ? <span className="absolute -bottom-1 -right-1 min-w-6 h-6 px-1 rounded-full grad-bg text-white flex items-center justify-center border-2 text-[10px] font-extrabold" style={{ borderColor: 'var(--bg)' }} title={`${connectedCount} of ${PLATFORMS.length} platforms connected`}>{connectedCount}/{PLATFORMS.length}</span>
               : <span className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full grad-bg text-white flex items-center justify-center border-2" style={{ borderColor: 'var(--bg)' }}><Plus size={13} /></span>}
           </span>
-          <span className="text-[11px] font-semibold truncate w-full text-center">{hasGmail ? `Your Story · ${connectedCount}/5` : 'Your Story'}</span>
+          <span className="text-[11px] font-semibold truncate w-full text-center">{hasGmail ? `Your Story · ${connectedCount}/{PLATFORMS.length}` : 'Your Story'}</span>
         </button>
         {stories.map((story: Story, i: number) => (
           <button key={story.id} onClick={() => onStory(i)} className="flex flex-col items-center gap-1.5 shrink-0 w-[68px]" aria-label={`View ${story.name}'s story`}>
@@ -1124,10 +1133,10 @@ function NotificationsDrawer({ notifs, read, onClose, onMarkAll, onOpen }: any) 
 }
 
 const HASHTAG_SUGGESTIONS = ['#AIRevolution', '#Travel', '#Tech', '#Kerala', '#Photography', '#CreatorLife', '#Foodie', '#Music'];
-const CHAR_GUIDE: Record<Platform, number> = { Instagram: 2200, YouTube: 5000, Facebook: 2000, Twitter: 280, Telegram: 4096 };
+const CHAR_GUIDE: Record<Platform, number> = { Instagram: 2200, YouTube: 5000, Facebook: 2000, Twitter: 280, Telegram: 4096, TikTok:5000, LinkedIn:5000, Pinterest:5000, Threads:5000, Reddit:5000, WhatsApp:5000, Discord:5000 };
 
 function Composer({ profile, hasGmail, connections, onConnectPlatform, onClose, onPublishPost, onPublishStory,demo=false }: any) {
-  const platformAvailable = (p: Platform) => !hasGmail || (!!connections?.[p] && connections[p].status !== 'none' && !connections[p].paused);
+  const platformAvailable = (_p: Platform) => true;
   const [mode, setMode] = useState<'post' | 'story'>('post');
   const [platform, setPlatform] = useState<Platform>(() => PLATFORMS.find((p) => platformAvailable(p)) || 'Instagram');
   const [caption, setCaption] = useState('');
@@ -1191,7 +1200,7 @@ function Composer({ profile, hasGmail, connections, onConnectPlatform, onClose, 
                 placeholder={mode === 'story' ? 'Add a caption for your story…' : `Draft content for ${platform === 'Twitter' ? 'X' : platform}…`}
                 aria-label="Caption" className="w-full bg-transparent outline-none resize-none text-[15px] mt-1 placeholder:text-zinc-500" />
               <p className={`text-xs text-right font-semibold ${over ? 'text-red-400' : ''}`} style={over ? undefined : { color: 'var(--muted)' }}>
-                {caption.length} / {CHAR_GUIDE[platform]}{platform === 'Twitter' ? ' · short & punchy wins on X' : ''}
+                {caption.length} / {CHAR_GUIDE[platform]} · local draft guide{platform === 'Twitter' ? ' · short & punchy wins on X' : ''}
               </p>
             </div>
           </div>

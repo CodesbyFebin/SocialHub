@@ -1,5 +1,5 @@
 import {z} from 'zod';
-export const platforms=['Instagram','YouTube','Facebook','Twitter','Telegram'] as const;
+export const platforms=['Instagram','YouTube','Facebook','Twitter','Telegram','TikTok','LinkedIn','Pinterest','Threads','Reddit','WhatsApp','Discord'] as const;
 export type Platform=typeof platforms[number];
 const platform=z.enum(platforms);
 const id=z.string().regex(/^[a-zA-Z0-9_.-]{1,120}$/);

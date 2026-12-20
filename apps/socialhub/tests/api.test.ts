@@ -67,7 +67,7 @@ test('connector verification never trusts email or client handles; disconnected 
  const app=await createApp({dbPath:':memory:',env,serveStatic:false});
  try{
  const a=await register(app);
- const result=await app.inject({url:'/api/connections',headers:auth(a.cookie)});assert.equal(result.statusCode,200);assert.equal(result.json().length,5);assert.ok(result.json().every(c=>c.connection===null));
+ const result=await app.inject({url:'/api/connections',headers:auth(a.cookie)});assert.equal(result.statusCode,200);assert.equal(result.json().length,12);assert.ok(result.json().every(c=>c.connection===null));
  assert.equal((await app.inject({method:'POST',url:'/api/connections/Telegram/send',headers:auth(a.cookie),payload:{chatId:'123',text:'hi',confirm:true}})).statusCode,409);
  assert.equal((await app.inject({method:'POST',url:'/api/connections/Facebook/token',headers:auth(a.cookie),payload:{token:'invalid-but-long-test-token'}})).statusCode,503);
  assert.equal((await app.inject({method:'POST',url:'/api/oauth/google/start',headers:auth(a.cookie),payload:{purpose:'youtube'}})).statusCode,503);
@@ -164,4 +164,98 @@ test('Google verified identity creates private account; YouTube requires separat
  const connections=(await app.inject({url:'/api/connections',headers:auth(session)})).json();
  assert.equal(connections.find(c=>c.provider==='YouTube').connection.label,'Test Channel');assert.equal(connections.filter(c=>c.connection).length,1);
  }finally{await app.close()}
+});
+
+test('12-platform catalog refuses unimplemented connectors; scheduler isolates tenants and preserves approved snapshots',async()=>{
+ let sent:{chat_id:string,text:string}[]=[];
+ const testFetch:typeof fetch=async(input,init)=>{
+  const url=String(input);
+  if(url.endsWith('/getMe'))return Response.json({ok:true,result:{id:99,username:'scheduler_bot'}});
+  if(url.endsWith('/sendMessage')){
+   const body=JSON.parse(String(init?.body));sent.push(body);
+   if(body.text==='ambiguous')throw Error('network interrupted');
+   return Response.json({ok:true,result:{message_id:777,chat:{id:123}}});
+  }
+  throw Error('Unexpected URL');
+ };
+ const app=await createApp({dbPath:':memory:',env:{...env,TELEGRAM_SCHEDULER_ENABLED:'true'},serveStatic:false,fetcher:testFetch,pipelineIntervalMs:20});
+ try{
+  const a=await register(app),b=await register(app);
+  const h=auth(a.cookie),bh=auth(b.cookie);
+  const req=(method:string,url:string,payload?:unknown,headers=h)=>app.inject({method:method as any,url,headers,payload:payload as any});
+  assert.equal((await req('GET','/api/pipeline',undefined,headers)).statusCode,401);
+  const c=(await req('GET','/api/connections')).json();
+  assert.equal(c.length,12);assert.equal(c.filter((i:any)=>i.mode==='planned'&&!i.configured&&!i.connection).length,7);
+  assert.equal((await req('POST','/api/connections/TikTok/token',{token:'not-a-real-platform-token'})).statusCode,501);
+  const s=(await req('GET','/api/state')).json();
+  const draft=(id:string,platform:string,caption:string)=>({id,platform,caption,author:'Owner',handle:'owner',time:'now',category:'Creator',likes:0,shares:0,views:'0',comments:[],mine:true});
+  s.state.userPosts=[draft('local-tg','Telegram','approved text'),draft('local-tt','TikTok','manual plan'),draft('local-uncertain','Telegram','ambiguous'),draft('local-cancel','Telegram','cancel me')];
+  assert.equal((await req('PUT','/api/state',{revision:s.revision,state:s.state})).statusCode,200);
+  const created=await req('POST','/api/pipeline',{draftId:'local-tg'});assert.equal(created.statusCode,201,created.body);const tg=created.json().jobs[0].id;
+  assert.equal((await req('POST','/api/pipeline',{draftId:'local-tg'})).json().jobs.length,1);
+  assert.equal((await req('POST','/api/pipeline',{draftId:'local-tg'},bh)).statusCode,404);
+  assert.equal((await req('POST','/api/pipeline/'+tg+'/cancel',{},bh)).statusCode,404);
+  assert.equal((await req('GET','/api/pipeline',undefined,bh)).json().jobs.length,0);
+  const token='123456:abcdefghijklmnopqrstuvwxyzABCDE123456789';
+  assert.equal((await req('POST','/api/connections/Telegram/token',{token})).statusCode,200);
+  assert.equal((await req('POST','/api/pipeline/'+tg+'/approve',{mode:'telegram',dueAt:Date.now()+10000,chatId:'123',confirm:false})).statusCode,400);
+  assert.equal((await req('PATCH','/api/pipeline/control',{paused:true})).statusCode,200);
+  assert.equal((await req('POST','/api/pipeline/'+tg+'/approve',{mode:'telegram',dueAt:Date.now()+10000,chatId:'123',confirm:true})).statusCode,409);
+  await req('PATCH','/api/pipeline/control',{paused:false});
+  const approve=(id:string,mode:string,delay=250)=>req('POST','/api/pipeline/'+id+'/approve',{mode,dueAt:Date.now()+delay,confirm:true,...(mode==='telegram'?{chatId:'123'}:{})});
+  const create=async(draftId:string)=>{const r=await req('POST','/api/pipeline',{draftId});assert.equal(r.statusCode,201,r.body);return r.json().jobs.find((j:any)=>j.draftId===draftId).id;};
+  const manual=await create('local-tt'),uncertain=await create('local-uncertain'),cancel=await create('local-cancel');
+  assert.equal((await approve(manual,'telegram')).statusCode,400);
+  assert.equal((await approve(manual,'manual')).statusCode,200);
+  assert.equal((await approve(tg,'telegram')).statusCode,200);
+  assert.equal((await approve(tg,'telegram')).statusCode,409);
+  assert.equal((await approve(uncertain,'telegram')).statusCode,200);
+  assert.equal((await approve(cancel,'telegram')).statusCode,200);
+  assert.equal((await req('POST','/api/pipeline/'+cancel+'/cancel',{})).statusCode,200);
+  s.state.userPosts[0].caption='changed after review';
+  assert.equal((await req('PUT','/api/state',{revision:s.revision+1,state:s.state})).statusCode,200);
+  await req('PATCH','/api/pipeline/control',{paused:true});
+  await new Promise(r=>setTimeout(r,400));assert.equal(sent.length,0);
+  await req('PATCH','/api/pipeline/control',{paused:false});
+  let jobs:any[]=[];
+  for(let i=0;i<100;i++){jobs=(await req('GET','/api/pipeline')).json().jobs;if(jobs.some(j=>j.stage==='uncertain')&&jobs.some(j=>j.stage==='sent')&&jobs.some(j=>j.stage==='ready'))break;await new Promise(r=>setTimeout(r,25));}
+  assert.equal(jobs.find(j=>j.id===manual).stage,'ready');assert.equal(jobs.find(j=>j.id===tg).stage,'sent');assert.equal(jobs.find(j=>j.id===uncertain).stage,'uncertain');
+  assert.equal(jobs.find(j=>j.id===cancel).stage,'cancelled');
+  assert.equal(JSON.parse(jobs.find(j=>j.id===tg).receipt).messageId,'777');
+  assert.equal(sent.length,2);assert.ok(sent.some(r=>r.text==='approved text'&&r.chat_id==='123'));assert.ok(!sent.some(r=>r.text==='changed after review'));
+  await new Promise(r=>setTimeout(r,80));assert.equal(sent.length,2);
+  const exported=(await req('GET','/api/export')).json();assert.equal(exported.pipeline.jobs.length,4);assert.ok(!JSON.stringify(exported).includes(token));assert.ok(exported.events.some((e:any)=>e.kind==='pipeline.sent'));
+ }finally{await app.close()}
+});
+
+test('offline SQLite backup restores private queue, controls and encrypted credentials; interrupted sends never retry',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'socialhub-restore-')),src=join(dir,'source.sqlite'),backup=join(dir,'backup.sqlite');
+ const {DatabaseSync}=await import('node:sqlite');
+ const key=randomBytes(32);let requests=0;
+ const fetcher:typeof fetch=async input=>{if(String(input).endsWith('/getMe'))return Response.json({ok:true,result:{id:42,username:'restore_bot'}});requests++;throw Error('Unexpected external send')};
+ let app=await createApp({dbPath:src,env,serveStatic:false,key,fetcher});
+ try{
+  const a=await register(app),h=auth(a.cookie);
+  const s=(await app.inject({url:'/api/state',headers:h})).json();
+  s.state.userPosts.push({id:'backup-draft',author:'Owner',handle:'owner',platform:'Telegram',time:'now',caption:'Backup content',category:'Creator',likes:0,shares:0,views:'0',comments:[],mine:true});
+  assert.equal((await app.inject({method:'PUT',url:'/api/state',headers:h,payload:s})).statusCode,400); // strict wrapper refuses updatedAt
+  assert.equal((await app.inject({method:'PUT',url:'/api/state',headers:h,payload:{revision:s.revision,state:s.state}})).statusCode,200);
+  const token='123456:abcdefghijklmnopqrstuvwxyzABCDE123456789';
+  assert.equal((await app.inject({method:'POST',url:'/api/connections/Telegram/token',headers:h,payload:{token}})).statusCode,200);
+  assert.equal((await app.inject({method:'POST',url:'/api/pipeline',headers:h,payload:{draftId:'backup-draft'}})).statusCode,201);
+  assert.equal((await app.inject({method:'PATCH',url:'/api/pipeline/control',headers:h,payload:{paused:true}})).statusCode,200);
+  await app.close();
+  const source=new DatabaseSync(src);
+  const row=source.prepare('SELECT encrypted FROM connections').get() as {encrypted:string};assert.ok(!row.encrypted.includes(token));
+  // Simulate process loss after a durable claim; don't simulate a provider success.
+  source.prepare("UPDATE pipeline_jobs SET stage='sending',attempted_at=?,updated_at=?").run(Date.now()-180000,Date.now()-180000);
+  source.prepare('VACUUM INTO ?').run(backup);source.close();
+  const verify=new DatabaseSync(backup);assert.equal(verify.prepare('PRAGMA integrity_check').get()?.integrity_check,'ok');verify.close();
+  app=await createApp({dbPath:backup,env:{...env,TELEGRAM_SCHEDULER_ENABLED:'true'},serveStatic:false,key,fetcher,pipelineIntervalMs:20});
+  let restored:any;
+  for(let i=0;i<40;i++){restored=(await app.inject({url:'/api/pipeline',headers:h})).json();if(restored.jobs[0].stage==='uncertain')break;await new Promise(r=>setTimeout(r,25))}
+  assert.equal(restored.paused,true);assert.equal(restored.jobs[0].caption,'Backup content');assert.equal(restored.jobs[0].stage,'uncertain');assert.equal(requests,0);
+  assert.equal((await app.inject({method:'POST',url:'/api/connections/Telegram/check',headers:h})).statusCode,200);
+  assert.equal(requests,0);
+ }finally{await app.close();rmSync(dir,{recursive:true,force:true})}
 });

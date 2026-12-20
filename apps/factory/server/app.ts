@@ -183,7 +183,7 @@ export async function createApp(config:Config){
   app.post('/api/jobs/:id/socialhub-draft',{config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async(req,reply)=>{
     const uid=auth(req,reply);if(!uid)return;if(!sharedOrigin)return reply.code(409).send({error:'SocialHub integration is not configured.'});
     const {id}=z.object({id:idSchema}).parse(req.params);
-    const data=z.object({platform:z.enum(['Instagram','YouTube','Facebook','Twitter','Telegram']),caption:z.string().trim().min(1).max(5000),confirm:z.literal(true)}).strict().parse(req.body);
+    const data=z.object({platform:z.enum(['Instagram','YouTube','Facebook','Twitter','Telegram','TikTok','LinkedIn','Pinterest','Threads','Reddit','WhatsApp','Discord']),caption:z.string().trim().min(1).max(5000),confirm:z.literal(true)}).strict().parse(req.body);
     const row=db.prepare("SELECT result FROM jobs WHERE id=? AND user_id=? AND status='completed'").get(id,uid) as Row|undefined;
     if(!row)return reply.code(404).send({error:'Verified export not found.'});
     const manifest=JSON.parse(row.result);if(manifest.bytes>8*1024*1024)return reply.code(413).send({error:'SocialHub draft limit is 8 MiB. Download the original or render a shorter video.'});

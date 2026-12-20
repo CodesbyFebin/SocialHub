@@ -20,6 +20,11 @@ Same-origin JSON, private endpoints require HttpOnly session cookie. All mutatio
 | GET | /api/oauth/google/callback | provider code/state (server exchange) |
 | POST | /api/media | mime, base64 data |
 | GET | /api/media/:id | authenticated bytes; range support |
+| GET | /api/pipeline | own review, scheduled jobs, receipts and pause state |
+| POST | /api/pipeline | draftId; snapshot a saved private draft for review |
+| POST | /api/pipeline/:id/approve | mode manual or telegram, dueAt epoch milliseconds, confirm:true; numeric chatId for Telegram |
+| POST | /api/pipeline/:id/cancel | cancel own undispatched/blocked item |
+| PATCH | /api/pipeline/control | paused boolean; pause or resume own queue |
 | GET | /api/events | recent own audit events |
 | GET | /api/export | own data without secrets |
 | DELETE | /api/account | confirm: DELETE MY ACCOUNT |

@@ -13,6 +13,7 @@ services:
       META_GRAPH_VERSION: ${META_GRAPH_VERSION:-}
       INSTAGRAM_GRAPH_VERSION: ${INSTAGRAM_GRAPH_VERSION:-}
       TRUST_PROXY: "1"
+      TELEGRAM_SCHEDULER_ENABLED: ${TELEGRAM_SCHEDULER_ENABLED:-false}
     volumes:
       - socialhub_data:/data
     restart: unless-stopped

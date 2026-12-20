@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import type {Platform} from '../shared/schema.ts';
+import {platforms,type Platform} from '../shared/schema.ts';
 export type Token={access:string;refresh?:string;expiresAt?:number;scope?:string};
 export type Identity={id:string;label:string};
 export class ProviderError extends Error{status:number;constructor(status:number,message='Provider request failed'){super(message);this.status=status}}
@@ -18,13 +18,15 @@ const identity=(id:unknown,label:unknown):Identity=>{
  if(typeof label!=='string'||!label.trim())throw new ProviderError(502,'Missing provider account name');
  return {id:String(id).slice(0,160),label:label.slice(0,160)};
 };
-export const providerMeta:Record<Platform,{mode:string;capabilities:string[];note:string}>={
+const implementedMeta={
  Instagram:{mode:'token',capabilities:['Validate professional account identity'],note:'Requires an authorized Instagram professional-account access token and app permissions. No publishing or inbox implemented.'},
  YouTube:{mode:'oauth',capabilities:['Read owned channel identity'],note:'Google consent with youtube.readonly. No video upload or external publishing.'},
  Facebook:{mode:'token',capabilities:['Validate user or Page identity'],note:'Requires a Meta-issued access token; no feed or personal inbox access.'},
  Twitter:{mode:'token',capabilities:['Validate authenticated X account identity'],note:'Use X OAuth when configured, or an authorized user-context token. X API access and permissions are required. No timeline or publishing implemented.'},
  Telegram:{mode:'bot',capabilities:['Validate bot identity','Send text to a chat the bot can access'],note:'Official Bot API only; not a personal Telegram login.'}
 };
+const plannedMeta={mode:'planned',capabilities:['Private draft planning only'],note:'Connector not implemented. No external identity, feed or publishing access.'};
+export const providerMeta=Object.fromEntries(platforms.map(p=>[p,implementedMeta[p as keyof typeof implementedMeta]??plannedMeta])) as Record<Platform,{mode:string;capabilities:string[];note:string}>;
 export function connectorService(env:NodeJS.ProcessEnv,fetcher:Fetcher=fetch){
  const metaVersion=env.META_GRAPH_VERSION;
  const igVersion=env.INSTAGRAM_GRAPH_VERSION;
@@ -39,6 +41,7 @@ export function connectorService(env:NodeJS.ProcessEnv,fetcher:Fetcher=fetch){
   if(provider==='YouTube'){const r=await jsonRequest('https://youtube.googleapis.com/youtube/v3/channels?part=snippet&mine=true',{headers:bearer(access)},fetcher);const ch=r.items?.[0];if(!ch)throw new ProviderError(422,'No owned YouTube channel found');return identity(ch.id,ch.snippet?.title);}
   if(provider==='Facebook'){const r=await jsonRequest('https://graph.facebook.com/'+version(metaVersion)+'/me?fields=id,name',{headers:bearer(access)},fetcher);return identity(r.id,r.name);}
   if(provider==='Instagram'){const r=await jsonRequest('https://graph.instagram.com/'+version(igVersion)+'/me?fields=user_id,username',{headers:bearer(access)},fetcher);return identity(r.user_id??r.id,r.username?'@'+r.username:undefined);}
+  if(provider!=='Twitter')throw new ProviderError(501,'Platform connector is not implemented');
   const r=await jsonRequest('https://api.x.com/2/users/me',{headers:bearer(access)},fetcher);return identity(r.data?.id,r.data?.username?'@'+r.data.username:undefined);
  }
  async function sendTelegram(token:Token,chatId:string,text:string){
@@ -88,5 +91,5 @@ export function connectorService(env:NodeJS.ProcessEnv,fetcher:Fetcher=fetch){
  }
  const exchangeX=(origin:string,code:string,verifier:string)=>xToken({code,code_verifier:verifier,redirect_uri:origin+'/api/oauth/x/callback',grant_type:'authorization_code'});
  async function refreshX(token:Token):Promise<Token>{if(!token.refresh)throw new ProviderError(403,'X authorization expired; reconnect');const next=await xToken({refresh_token:token.refresh,grant_type:'refresh_token'});return {...next,refresh:next.refresh||token.refresh};}
- return {identify,sendTelegram,oauthReady,authorize,exchange,refresh,googleUser,revokeGoogle,xReady,authorizeX,exchangeX,refreshX,configured:(p:Platform)=>p==='YouTube'?oauthReady():p==='Facebook'?!!metaVersion:p==='Instagram'?!!igVersion:true};
+ return {identify,sendTelegram,oauthReady,authorize,exchange,refresh,googleUser,revokeGoogle,xReady,authorizeX,exchangeX,refreshX,configured:(p:Platform)=>p==='YouTube'?oauthReady():p==='Facebook'?!!metaVersion:p==='Instagram'?!!igVersion:p==='Twitter'||p==='Telegram'};
 }

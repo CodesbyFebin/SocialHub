@@ -34,7 +34,7 @@ test('one verified SocialHub session, separate account data, revoked access and 
  assert.equal(j?.status,'completed',JSON.stringify(j));assert.equal(j.result.width,720);assert.equal(j.result.height,1280);
  assert.equal((await factory.inject({url:'/api/jobs/'+jid+'/video.mp4',headers:{cookie:b}})).statusCode,404);
  assert.equal((await factory.inject({url:'/api/jobs/'+jid+'/manifest.json',headers:{cookie:a}})).statusCode,200);
- const body={platform:'YouTube',caption:'Code2Video private draft',confirm:true};
+ const body={platform:'TikTok',caption:'Code2Video private draft',confirm:true};
  assert.equal((await factory.inject({method:'POST',url:'/api/jobs/'+jid+'/socialhub-draft',headers:{...h,cookie:b},payload:body})).statusCode,404);
  const handoff=await factory.inject({method:'POST',url:'/api/jobs/'+jid+'/socialhub-draft',headers:h,payload:body});assert.equal(handoff.statusCode,201,handoff.body);
  assert.equal(handoff.json().status,'private-draft');

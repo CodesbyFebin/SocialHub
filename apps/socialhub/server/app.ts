@@ -7,6 +7,7 @@ import {existsSync,mkdirSync,readFileSync,writeFileSync,chmodSync,readdirSync,cr
 import {resolve,dirname} from 'node:path';
 import {z} from 'zod';
 import {openDb} from './db.ts';
+import {attachPipeline} from './pipeline.ts';
 import {digest,randomToken,passwordHash,verifyPassword,vault} from './security.ts';
 import {connectorService,providerMeta,ProviderError} from './connectors.ts';
 import type {Token,Identity} from './connectors.ts';
@@ -25,7 +26,7 @@ function keyFor(env:NodeJS.ProcessEnv,dbPath:string){
  if(!existsSync(path))writeFileSync(path,randomBytes(32),{mode:0o600,flag:'wx'});
  return readFileSync(path);
 }
-export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?:Buffer;fetcher?:typeof fetch;serveStatic?:boolean}={}){
+export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?:Buffer;fetcher?:typeof fetch;serveStatic?:boolean;pipelineIntervalMs?:number}={}){
  const env=opts.env??process.env;
  const dbPath=opts.dbPath??env.DATABASE_PATH??resolve('data/socialhub.sqlite');
  const origin=new URL(env.PUBLIC_ORIGIN??'http://localhost:3000').origin;
@@ -94,6 +95,7 @@ export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?
   event(user,'account.created','Local account created');
   return reply.code(201).send(createdSession(reply,user));
  });
+ const pipeline=attachPipeline(app,db,{userId:req=>userFor(req).id,decrypt:(encrypted,owner)=>cryptoVault.decrypt<Token>(encrypted,owner),send:connector.sendTelegram,enabled:env.TELEGRAM_SCHEDULER_ENABLED==='true',intervalMs:opts.pipelineIntervalMs});
  const dummy=await passwordHash(randomToken());
  app.post('/api/auth/login',{config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async(req,reply)=>{
   const {email,password}=safeParse(credentials,req.body);
@@ -117,12 +119,12 @@ export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?
  });
  app.get('/api/export',async(req,reply)=>{
   const u=userFor(req);const row=db.prepare('SELECT state,revision FROM workspaces WHERE user_id=?').get(u.id) as any;
-  reply.header('content-disposition','attachment; filename="socialhub-export.json"');return {account:{email:u.email,name:u.name},state:JSON.parse(row.state),revision:row.revision,connections:summary(u),events:db.prepare('SELECT kind,provider,detail,created_at FROM events WHERE user_id=? ORDER BY created_at DESC LIMIT 500').all(u.id),media:db.prepare('SELECT id,mime,length(bytes) AS size FROM media WHERE user_id=?').all(u.id)};
+  reply.header('content-disposition','attachment; filename="socialhub-export.json"');return {account:{email:u.email,name:u.name},state:JSON.parse(row.state),revision:row.revision,connections:summary(u),pipeline:pipeline.list(u.id),events:db.prepare('SELECT kind,provider,detail,created_at FROM events WHERE user_id=? ORDER BY created_at DESC LIMIT 500').all(u.id),media:db.prepare('SELECT id,mime,length(bytes) AS size FROM media WHERE user_id=?').all(u.id)};
  });
  app.delete('/api/account',async(req,reply)=>{const u=userFor(req);const {confirm}=safeParse(z.object({confirm:z.literal('DELETE MY ACCOUNT')}),req.body);void confirm;db.prepare('DELETE FROM users WHERE id=?').run(u.id);reply.clearCookie(SESSION,{path:'/'});return {ok:true};});
  app.get('/api/connections',async req=>summary(userFor(req)));
  app.post('/api/connections/:provider/token',{config:{rateLimit:{max:12,timeWindow:'1 minute'}}},async(req)=>{
-  const u=userFor(req);const p=safeParse(z.enum(platforms),(req.params as any).provider);if(p==='YouTube')throw new ProviderError(400,'Use Google consent for YouTube');
+  const u=userFor(req);const p=safeParse(z.enum(platforms),(req.params as any).provider);if(p==='YouTube')throw new ProviderError(400,'Use Google consent for YouTube');if(providerMeta[p].mode==='planned')throw new ProviderError(501,'Platform connector is not implemented');
   const {token}=safeParse(z.object({token:z.string().trim().min(16).max(4096)}).strict(),req.body);
   const t={access:token};const identity=await connector.identify(p,t);storeConn(u,p,identity,t);event(u,'connection.verified','Provider returned account identity',p);return summary(u);
  });
@@ -135,7 +137,7 @@ export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?
   const u=userFor(req);const p=safeParse(z.enum(platforms),(req.params as any).provider);const {paused}=safeParse(z.object({paused:z.boolean()}).strict(),req.body);
   if(!db.prepare('UPDATE connections SET paused=? WHERE user_id=? AND provider=?').run(paused?1:0,u.id,p).changes)throw new ProviderError(404,'Connection not found');event(u,paused?'connection.paused':'connection.enabled','Local connector setting changed',p);return summary(u);
  });
- app.delete('/api/connections/:provider',async req=>{const u=userFor(req);const p=safeParse(z.enum(platforms),(req.params as any).provider);db.prepare('DELETE FROM connections WHERE user_id=? AND provider=?').run(u.id,p);event(u,'connection.removed','Credential removed locally; revoke at provider if needed',p);return summary(u);});
+ app.delete('/api/connections/:provider',async req=>{const u=userFor(req);const p=safeParse(z.enum(platforms),(req.params as any).provider);db.prepare('DELETE FROM connections WHERE user_id=? AND provider=?').run(u.id,p);if(p==='Telegram')db.prepare("UPDATE pipeline_jobs SET stage='blocked',detail='Approved bot disconnected',updated_at=? WHERE user_id=? AND stage='scheduled' AND mode='telegram'").run(Date.now(),u.id);event(u,'connection.removed','Credential removed locally; revoke at provider if needed',p);return summary(u);});
  app.post('/api/connections/Telegram/send',{config:{rateLimit:{max:10,timeWindow:'1 minute'}}},async req=>{
   const u=userFor(req);const row=getConn(u,'Telegram');if(!row||row.paused)throw new ProviderError(409,'Telegram bot not enabled');
   const {chatId,text,confirm}=safeParse(z.object({chatId:z.string().regex(/^(-?\d{1,24}|@[A-Za-z0-9_]{5,32})$/),text:z.string().trim().min(1).max(4096),confirm:z.literal(true)}).strict(),req.body);void confirm;
