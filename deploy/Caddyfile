@@ -1,0 +1,10 @@
+{$DOMAIN} {
+  encode zstd gzip
+  redir /factory /factory/ 308
+  handle_path /factory/* {
+    reverse_proxy factory:3000
+  }
+  handle {
+    reverse_proxy socialhub:3000
+  }
+}

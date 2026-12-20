@@ -1,2 +1,36 @@
-# SocialHub
-SocialHub by CodesbyFebin — unified social media workspace and AI content factory. Real integrations, consent-based publishing and verifiable production.
+# SocialHub — CodesbyFebin
+
+**One workspace. Every authorized platform. One content factory.**
+
+SocialHub's north star is a consent-first content production and distribution pipeline: generate → edit → render → approve → schedule → publish → monitor. A single public origin connects the social workspace and AI Shorts & Video Factory using the same SocialHub session and immutable account ID. No automatic account matching or simulated provider success.
+
+## Current release
+
+- `/` SocialHub 2.0: private drafts, media, account connections and official provider identity checks. Telegram text sending only when explicitly confirmed and a real bot/chat is authorized.
+- `/factory/` AI Shorts & Video Factory 2.0: local extractive NLP, genuine optional OpenAI or private Ollama text generation, FFmpeg rendering and offline English voiceover; private drafts, planner, clip editing and verified output.
+- Single login in the combined deployment. Factory verifies the SocialHub session server-side for each protected request; shared-mode registration/login endpoints are rejected. No cross-provider credential sharing.
+- Manual export/import bridges rendered content to SocialHub drafts. Scheduled automatic publishing to all platforms is a roadmap milestone, not a shipped capability.
+
+See [capability matrix](docs/PLATFORMS.md) for the 10+ platform target and current state. [Factory docs](apps/factory/README.md), [SocialHub docs](apps/socialhub/README.md).
+
+## Deployment
+
+Requires Node 24, FFmpeg/FFprobe with libflite/libx264/AAC, SQLite storage, and a Hostinger VPS or equivalent Docker host. Do not deploy the renderer to a shared static host.
+
+1. Set up a dedicated subdomain; never overwrite an existing service or DNS without confirming.
+2. Copy `.env.example` to `.env` and set DOMAIN and a 32-byte vault key privately (openssl rand -base64 32). Configure OpenAI model/key only if authorized. Set REGISTRATION_OPEN=true for private account bootstrap, then disable it.
+3. `docker compose config --quiet`; `docker compose up -d --build --wait`.
+4. Verify /api/health and /factory/api/health over TLS, sign in, generate text with an authorized model, render uploaded media and validate the downloadable manifest. Never expose internal ports directly.
+5. Caddy binds 80/443; on a VPS already running a reverse proxy, integrate the two routes into the existing proxy instead of replacing it. Obtain a backup and target approval.
+
+Data volumes are distinct. Back up both encrypted/deployment credentials and SQLite/media volumes; account deletion in the social workspace revokes factory access but does not delete the separate factory media volume. An operator must remove retained orphaned factory data; unified deletion is an outstanding privacy improvement. Never switch a shared-auth factory database to standalone auth.
+
+Original uploaded artwork optimized in size for web delivery. No public licensing grant is inferred. Repository initially private.
+
+## Verification
+Each app has its own npm lockfile and real media/database tests; root workflow runs both and a combined-auth integration. Provider calls requiring credentials are disabled unless configured and never represented as live verified without actual receipts.
+
+### Code2Video
+Dedicated scene-code editor accepts validated JSON with a title, ratio, scene headings, text, duration and fixed color themes. Compiles actual PNGs with FFmpeg and transfers them to the production storyboard for MP4 render. Does not run arbitrary code. The uploaded research list is a future integration reference, not installed dependencies.
+
+Ollama uses the official /api/generate endpoint with an operator-configured private origin/model. See https://docs.ollama.com/api/generate . Both providers require a live endpoint; no fallback fabricates output. Do not expose an unauthenticated Ollama server publicly.

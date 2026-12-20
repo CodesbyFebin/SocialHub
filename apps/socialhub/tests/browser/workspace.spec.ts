@@ -1,0 +1,36 @@
+import {test,expect} from '@playwright/test';
+test('sample preview, signup, private draft, reload, connectors, logout',async({page})=>{
+ const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.goto('/');
+ await expect(page.getByRole('heading',{name:'SocialHub 2.0'})).toBeVisible();
+ await page.getByRole('button',{name:'Explore sample preview (not connected)'}).click();
+ await expect(page.getByText(/SAMPLE PREVIEW/)).toBeVisible();
+ await expect(page.getByText(/Golden hour in Paris hits different/).first()).toBeVisible();
+ await page.getByRole('button',{name:'Exit sample'}).click();
+ await page.getByRole('button',{name:'Create an account'}).click();
+ await page.getByLabel('Display name').fill('Browser Test');
+ await page.getByLabel('Email').fill('browser-'+Date.now()+'@example.test');
+ await page.getByLabel('Password').fill('test-password-very-long');
+ await page.getByRole('button',{name:'Create private account'}).click();
+ await expect(page.getByText(/PRIVATE WORKSPACE/)).toBeVisible();
+ await expect(page.getByText(/Golden hour in Paris hits different/)).toHaveCount(0);
+ // Create draft via viewport-appropriate navigation
+ const create=page.getByRole('button',{name:'Create post',exact:true}).filter({visible:true});
+ if(await create.count())await create.first().click();else await page.getByRole('button',{name:'Create',exact:true}).click();
+ await page.getByLabel('Caption',{exact:true}).fill('Private browser test draft');
+ const saved=page.waitForResponse(r=>r.url().endsWith('/api/state')&&r.request().method()==='PUT');
+ await page.getByRole('button',{name:'Save post draft'}).click();
+ const saveReply=await saved;expect(saveReply.status(), await saveReply.text()).toBe(200);
+ await expect(page.getByText('Private browser test draft',{exact:true})).toBeVisible();
+ await expect(page.getByText('PRIVATE WORKSPACE · local drafts, no automatic publishing · Saved',{exact:true})).toBeVisible();
+ await page.reload();
+ await expect(page.getByText('Private browser test draft',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:/Connected accounts for/}).first().click();
+ await expect(page.getByRole('heading',{name:'Connected Accounts',exact:true})).toBeVisible();
+ await expect(page.getByText('Not authorized',{exact:true})).toHaveCount(5);
+ await expect(page.getByText(/An email address cannot discover/)).toBeVisible();
+ await page.getByRole('button',{name:'Close connected accounts'}).click();
+ await page.getByRole('button',{name:'Sign out',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'SocialHub 2.0'})).toBeVisible();
+ expect(errors).toEqual([]);
+});

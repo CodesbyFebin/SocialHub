@@ -1,0 +1,32 @@
+name: Deploy SocialHub Hostinger VPS
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: socialhub-production
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Transfer source and start on preconfigured VPS
+        env:
+          HOSTINGER_HOST: ${{ secrets.HOSTINGER_HOST }}
+          HOSTINGER_USER: ${{ secrets.HOSTINGER_USER }}
+          HOSTINGER_SSH_KEY: ${{ secrets.HOSTINGER_SSH_KEY }}
+          HOSTINGER_KNOWN_HOSTS: ${{ secrets.HOSTINGER_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$HOSTINGER_HOST" && test -n "$HOSTINGER_USER"
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$HOSTINGER_SSH_KEY" > ~/.ssh/socialhub_key
+          printf '%s\n' "$HOSTINGER_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/socialhub_key ~/.ssh/known_hosts
+          trap 'rm -f ~/.ssh/socialhub_key' EXIT
+          SSH=(ssh -i "$HOME/.ssh/socialhub_key" -o StrictHostKeyChecking=yes -o BatchMode=yes)
+          target="$HOSTINGER_USER@$HOSTINGER_HOST"
+          "${SSH[@]}" "$target" 'test -f ~/socialhub/.env'
+          git archive HEAD | "${SSH[@]}" "$target" 'tar -xf - -C ~/socialhub'
+          "${SSH[@]}" "$target" 'cd ~/socialhub && docker compose config --quiet && docker compose up -d --build --wait'
