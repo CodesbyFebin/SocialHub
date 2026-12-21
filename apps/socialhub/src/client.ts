@@ -15,6 +15,26 @@ export async function api<T=any>(path:string,method='GET',body?:unknown):Promise
  const data=await response.json().catch(()=>({error:'Unexpected server response'}));
  if(!response.ok)throw new ApiError(response.status,data.error||'Request failed');return data as T;
 }
+/**
+ * Versioned API client. Errors carry the server's message so the UI can show
+ * exactly which platform or field failed instead of a generic failure.
+ */
+export async function apiV1<T=any>(path:string,method='GET',body?:unknown,opts:{idempotencyKey?:string}={}):Promise<T>{
+ const headers:Record<string,string>={'x-socialhub-request':'1'};
+ if(body!==undefined)headers['content-type']='application/json';
+ if(opts.idempotencyKey)headers['idempotency-key']=opts.idempotencyKey;
+ const response=await fetch('/api/v1'+path,{method,credentials:'same-origin',headers,...(body!==undefined?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(30000)});
+ const data=await response.json().catch(()=>({error:{message:'Unexpected server response'}}));
+ if(!response.ok){
+  const payload:any=data?.error??data;
+  const message=typeof payload==='string'?payload:payload?.message||'Request failed';
+  const err=new ApiError(response.status,message);
+  (err as any).details=payload?.details; (err as any).code=payload?.code;
+  throw err;
+ }
+ return data as T;
+}
+export async function oauthStartV1(platform:string){return apiV1<{url:string;platform:string}>(`/connections/${encodeURIComponent(platform)}/oauth/start`,'POST',{});}
 export async function oauth(purpose:'login'|'youtube'|'twitter'){const {url}=await api<{url:string}>(purpose==='twitter'?'/oauth/x/start':'/oauth/google/start','POST',purpose==='twitter'?{}:{purpose});window.location.assign(url);}
 export async function uploadMedia(file:File){
  if(file.size>8*1024*1024)throw new Error('Maximum file size is 8 MiB');
