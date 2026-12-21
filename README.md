@@ -8,6 +8,8 @@ SocialHub's north star is a consent-first content production and distribution pi
 
 ## SocialHub 5.0 — wired automation (publish · schedule · API · SDK)
 
+<img width="1280" alt="SocialHub 5.0 landing page" src="apps/socialhub/docs/assets/landing-5.0.webp" />
+
 `apps/socialhub` now publishes for real: 12 platform adapters, a durable retrying queue,
 a versioned `/api/v1` with scoped API keys and OpenAPI 3.1, signed webhooks, and two
 SDKs (`packages/sdk-ts`, `packages/sdk-python`). Start with
