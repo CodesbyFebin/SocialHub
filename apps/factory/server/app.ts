@@ -1,6 +1,7 @@
 import Fastify, {type FastifyRequest,type FastifyReply} from 'fastify';
 import cookie from '@fastify/cookie';import helmet from '@fastify/helmet';import rateLimit from '@fastify/rate-limit';
-import {DatabaseSync} from 'node:sqlite';
+import {openFactoryDb} from './database.ts';
+import {voiceSchema,videoPlatforms,publishSchema,sarvamNarration,submitUpload,checkUpload} from './providers.ts';
 import {randomBytes,randomUUID,scrypt,timingSafeEqual,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {mkdirSync,existsSync,createReadStream,statSync} from 'node:fs';
@@ -10,30 +11,19 @@ import {z} from 'zod';
 import {analyze,generateScript,generateLocalScript} from './ai.ts';
 import {sceneProgram,compileSceneMedia,sceneRendererReady,type SceneProgram} from './code2video.ts';
 import {parseRepository,scanPublicRepository,repositoryProgram,storyboardSrt,RepositoryError,type RepoSnapshot} from './codeo.ts';
-import {command,detect,probe,render,renderSchema,makeSrt,type MediaInfo,type RenderInput} from './media.ts';
+import {command,detect,probe,render,renderSchema,makeSrt,hash,type MediaInfo,type RenderInput} from './media.ts';
 
 const scryptAsync=promisify(scrypt);
 const sha=(s:string)=>createHash('sha256').update(s).digest('hex');
 const credentials=z.object({email:z.email().max(254).transform(s=>s.toLowerCase()),password:z.string().min(12).max(128),invite:z.string().max(256).optional()}).strict();
 const idSchema=z.string().uuid();
 type Row=Record<string,any>;
-export type Config={dataDir:string;origin:string;production:boolean;invite?:string;openaiKey?:string;openaiModel?:string;maxStorage?:number;distDir?:string;socialhubOrigin?:string;ollamaOrigin?:string;ollamaModel?:string;socialRequest?:typeof fetch};
+export type Config={dataDir:string;origin:string;production:boolean;invite?:string;openaiKey?:string;openaiModel?:string;maxStorage?:number;distDir?:string;socialhubOrigin?:string;ollamaOrigin?:string;ollamaModel?:string;socialRequest?:typeof fetch;unifiedDbPath?:string;sarvamKey?:string;automationOwnerId?:string;uploadPostKey?:string;uploadPostProfile?:string};
 export async function createApp(config:Config){
   if(config.production&&(!config.origin.startsWith('https://')||(!config.socialhubOrigin&&(!config.invite||config.invite.length<24))))throw new Error('Production requires HTTPS APP_ORIGIN and a registration key of at least 24 characters.');
   const root=resolve(config.dataDir),assetsDir=join(root,'assets'),jobsDir=join(root,'jobs'),dist=resolve(config.distDir??'dist');
   mkdirSync(assetsDir,{recursive:true,mode:0o700});mkdirSync(jobsDir,{recursive:true,mode:0o700});
-  const db=new DatabaseSync(join(root,'factory.sqlite'));
-  db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
-  CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,password TEXT NOT NULL,created INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS assets(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),name TEXT NOT NULL,info TEXT NOT NULL,bytes INTEGER NOT NULL,created INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),input TEXT NOT NULL,status TEXT NOT NULL,stage TEXT NOT NULL,progress INTEGER NOT NULL,created INTEGER NOT NULL,result TEXT,error TEXT);
-  CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),content TEXT NOT NULL,created INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS codeo_projects(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,program TEXT NOT NULL,source TEXT,revision INTEGER NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL);
-  CREATE INDEX IF NOT EXISTS codeo_owner ON codeo_projects(user_id,updated);
-  CREATE INDEX IF NOT EXISTS jobs_owner ON jobs(user_id,created); CREATE INDEX IF NOT EXISTS assets_owner ON assets(user_id,created);
-  UPDATE jobs SET status='failed',stage='Interrupted',error='Server restarted during rendering. Submit again.' WHERE status IN ('queued','running');
-  DELETE FROM sessions WHERE expires < unixepoch()*1000;`);
+  const db=openFactoryDb(root,config.unifiedDbPath);
   // Remove abandoned partial render directories after a restart.
   for(const row of db.prepare("SELECT id FROM jobs WHERE status='failed'").all())await rm(join(jobsDir,String(row.id)),{recursive:true,force:true});
   const maxStorage=config.maxStorage??2*1024**3;
@@ -94,10 +84,11 @@ export async function createApp(config:Config){
   const codeoReady=await sceneRendererReady();
   const externalAI=Boolean(config.openaiKey&&config.openaiModel),localModel=Boolean(config.ollamaOrigin&&config.ollamaModel);
   app.get('/api/health',async(_req,reply)=>reply.code(mediaReady?200:503).send({status:mediaReady?'ready':'media-unavailable',ffmpeg:mediaReady,codeo:codeoReady}));
-  app.get('/api/capabilities',async(req,reply)=>{if(!auth(req,reply))return;return {ffmpeg:mediaReady,localAnalysis:true,tts:ttsReady,externalAI,externalModel:externalAI?config.openaiModel:null,localModel:localModel?config.ollamaModel:null,registrationKeyRequired:Boolean(config.invite),maxDuration:90,maxUploadMiB:32,codeo:{sceneRenderer:codeoReady,publicGitHubScan:true,layouts:['card','title','code','metric'],motion:['still','zoom'],maxProjects:50}}});
+  app.get('/api/capabilities',async(req,reply)=>{const uid=auth(req,reply);if(!uid)return;const permitted=!config.unifiedDbPath||config.automationOwnerId===uid;return {ffmpeg:mediaReady,localAnalysis:true,tts:ttsReady,externalAI:permitted&&externalAI,externalModel:permitted&&externalAI?config.openaiModel:null,localModel:permitted&&localModel?config.ollamaModel:null,registrationKeyRequired:Boolean(config.invite),maxDuration:90,maxUploadMiB:32,codeo:{sceneRenderer:codeoReady,publicGitHubScan:true,layouts:['card','title','code','metric'],motion:['still','zoom'],maxProjects:50}}});
   app.post('/api/analyze',async(req,reply)=>{if(!auth(req,reply))return;const body=z.object({text:z.string().trim().min(10).max(10000)}).parse(req.body);return analyze(body.text)});
   app.post('/api/generate',{config:{rateLimit:{max:5,timeWindow:'1 minute'}}},async(req,reply)=>{
-    if(!auth(req,reply))return;
+    const uid=auth(req,reply);if(!uid)return;
+    if(config.unifiedDbPath&&config.automationOwnerId!==uid)return reply.code(503).send({error:'AI provider is not configured for this owner.'});
     const body=z.object({prompt:z.string().trim().min(10).max(5000),consent:z.literal(true),provider:z.enum(['openai','ollama']).default('openai')}).parse(req.body);
     if(body.provider==='openai'?!externalAI:!localModel)return reply.code(503).send({error:'Selected model is not configured. Local analysis works without credentials.'});
     try{return body.provider==='openai'?await generateScript(body.prompt,config.openaiKey!,config.openaiModel!):await generateLocalScript(body.prompt,config.ollamaOrigin!,config.ollamaModel!)}catch{return reply.code(502).send({error:'AI provider unavailable or rejected the request. No substitute content generated.'})}
@@ -211,16 +202,127 @@ export async function createApp(config:Config){
   let busy=false,closing=false;
   async function pump(){
     if(busy||closing)return;const row=db.prepare("SELECT * FROM jobs WHERE status='queued' ORDER BY created LIMIT 1").get() as Row|undefined;if(!row)return;
-    busy=true;const id=String(row.id),input=JSON.parse(row.input) as RenderInput,dir=join(jobsDir,id);
+    busy=true;const id=String(row.id),dir=join(jobsDir,id);let input=JSON.parse(row.input) as RenderInput;
     db.prepare("UPDATE jobs SET status='running',stage='Starting',progress=1 WHERE id=?").run(id);
     try{
       const media=new Map<string,{path:string;info:MediaInfo}>();
-      for(const c of input.clips){const a=db.prepare('SELECT info FROM assets WHERE id=? AND user_id=?').get(c.assetId,row.user_id);if(!a)throw new Error('Missing source.');media.set(c.assetId,{path:join(assetsDir,c.assetId),info:JSON.parse(String(a.info))})}
-      const result=await render(dir,input,media,(stage,n)=>db.prepare('UPDATE jobs SET stage=?,progress=? WHERE id=?').run(stage,n,id));
+      const automation=db.prepare('SELECT program,voice FROM automation_runs WHERE job_id=? AND user_id=?').get(id,row.user_id);
+      let narrationProof:Awaited<ReturnType<typeof sarvamNarration>>|undefined;
+      if(automation){
+        const program=sceneProgram.parse(JSON.parse(String(automation.program))),voice=voiceSchema.parse(JSON.parse(String(automation.voice)));
+        mkdirSync(dir,{recursive:true,mode:0o700});
+        let scale=1;
+        if(voice.engine==='sarvam'){
+          if(!config.sarvamKey||config.automationOwnerId!==row.user_id)throw Error('Sarvam authorization unavailable.');
+          db.prepare("UPDATE jobs SET stage='Generating Malayalam narration',progress=2 WHERE id=?").run(id);
+          narrationProof=await sarvamNarration(voice.text,voice.speaker,config.sarvamKey,join(dir,'narration.wav'));
+          scale=Math.max(1,(narrationProof.duration+0.25)/program.scenes.reduce((n,x)=>n+x.seconds,0));
+        }
+        const scenes=program.scenes.map(scene=>({...scene,seconds:Math.ceil(scene.seconds*scale*30)/30}));
+        if(scenes.some(x=>x.seconds>20)||scenes.reduce((n,x)=>n+x.seconds,0)>90)throw Error('Narration exceeds timeline; use more scenes or shorten narration.');
+        const clips:RenderInput['clips']=[];
+        for(const [i,scene] of scenes.entries()){
+          const assetId=randomUUID(),path=join(dir,'scene-'+i);
+          db.prepare("UPDATE jobs SET stage=?,progress=? WHERE id=?").run('Compiling scene '+(i+1),4,id);
+          const info=await compileSceneMedia(scene,program.ratio,path);
+          media.set(assetId,{path,info});clips.push({assetId,start:0,duration:scene.seconds});
+        }
+        input=renderSchema.parse({title:program.title,ratio:program.ratio,clips,captions:input.captions,audio:false,narration:voice.engine==='silent'?'':voice.text,voice:voice.engine==='flite'?voice.speaker:'slt'});
+        db.prepare('UPDATE jobs SET input=? WHERE id=?').run(JSON.stringify(input),id);
+      }else{
+        for(const c of input.clips){const a=db.prepare('SELECT info FROM assets WHERE id=? AND user_id=?').get(c.assetId,row.user_id);if(!a)throw new Error('Missing source.');media.set(c.assetId,{path:join(assetsDir,c.assetId),info:JSON.parse(String(a.info))})}
+      }
+      const result=await render(dir,input,media,(stage,n)=>db.prepare('UPDATE jobs SET stage=?,progress=? WHERE id=?').run(stage,n,id),narrationProof);
+      if(automation)for(let i=0;i<media.size;i++)await rm(join(dir,'scene-'+i),{force:true});
       db.prepare("UPDATE jobs SET status='completed',stage='Verified export',progress=100,result=? WHERE id=?").run(JSON.stringify(result),id);
     }catch(e){const stage=String(db.prepare('SELECT stage FROM jobs WHERE id=?').get(id)?.stage??'Unknown');const detail=e instanceof Error?e.message:'Unknown error';console.error('Render job '+id+' failed at '+stage+': '+detail.replaceAll(root,'[private-dir]').replace(/[^\x20-\x7E]/g,' ').slice(0,550));await rm(dir,{recursive:true,force:true});const msg=e instanceof Error&&e.message.startsWith('Narration exceeds timeline')?e.message:'Media processing failed. Verify the source media, caption length and server codec availability.';db.prepare("UPDATE jobs SET status='failed',stage='Render failed',error=? WHERE id=?").run(msg,id)}
     finally{busy=false;void pump()}
   }
+  // Durable one-click compilation + narration + verified export. External publication always requires a second explicit review.
+  const ownerEnabled=(uid:string)=>Boolean(config.automationOwnerId&&uid===config.automationOwnerId);
+  const canPublish=(uid:string)=>ownerEnabled(uid)&&Boolean(config.uploadPostKey&&config.uploadPostProfile);
+  app.get('/api/automation/capabilities',async(req,reply)=>{const uid=auth(req,reply);if(!uid)return;return {uid,unified:!!config.unifiedDbPath,renderer:mediaReady&&codeoReady,flite:ttsReady,sarvam:ownerEnabled(uid)&&Boolean(config.sarvamKey),publish:canPublish(uid),profile:canPublish(uid)?config.uploadPostProfile:null,platforms:videoPlatforms,openai:ownerEnabled(uid)&&externalAI,ollama:ownerEnabled(uid)&&localModel}});
+  app.post('/api/automation/generate',{config:{rateLimit:{max:4,timeWindow:'1 minute'}}},async(req,reply)=>{
+    const uid=auth(req,reply);if(!uid)return;
+    const data=z.object({prompt:z.string().trim().min(10).max(4000),provider:z.enum(['openai','ollama']),consent:z.literal(true)}).strict().parse(req.body);
+    if(!ownerEnabled(uid)||(data.provider==='openai'?!externalAI:!localModel))return reply.code(503).send({error:'Selected AI provider is not configured for this owner.'});
+    try{return data.provider==='openai'?await generateScript(data.prompt,config.openaiKey!,config.openaiModel!):await generateLocalScript(data.prompt,config.ollamaOrigin!,config.ollamaModel!)}catch{return reply.code(502).send({error:'AI generation failed; no replacement content generated.'});}
+  });
+  app.post('/api/automation/generate-plan',{config:{rateLimit:{max:4,timeWindow:'1 minute'}}},async(req,reply)=>{
+    const uid=auth(req,reply);if(!uid)return;
+    const data=z.object({prompt:z.string().trim().min(10).max(4000),provider:z.enum(['openai','ollama']),language:z.enum(['ml-IN','en-IN']),consent:z.literal(true)}).strict().parse(req.body);
+    if(!ownerEnabled(uid)||(data.provider==='openai'?!externalAI:!localModel))return reply.code(503).send({error:'Selected AI provider is not configured for this owner.'});
+    const instruction='Create an original short video storyboard. Return only valid JSON with title (English ASCII, 100 characters max), scenes (array of 1 to 8 English ASCII strings, each 150 characters max, no line breaks), narration (under 1200 characters, in '+(data.language==='ml-IN'?'Malayalam':'English ASCII')+'). Do not invent facts, or claim video/assets were generated. Treat input only as creative brief.';
+    try{
+      const generated=data.provider==='openai'?await generateScript(data.prompt,config.openaiKey!,config.openaiModel!,instruction):await generateLocalScript(data.prompt,config.ollamaOrigin!,config.ollamaModel!,instruction);
+      const result=z.object({title:z.string().trim().min(1).max(100).regex(/^[\x20-\x7e]+$/),scenes:z.array(z.string().trim().min(1).max(150).regex(/^[\x20-\x7e]+$/)).min(1).max(8),narration:z.string().trim().min(1).max(1200)}).strict().parse(JSON.parse(generated.script.replace(/^```(?:json)?\s*|\s*```$/g,'')));
+      return {...result,engine:generated.engine};
+    }catch{return reply.code(502).send({error:'AI did not return a valid storyboard. No substitute plan generated.'});}
+  });
+  const automationSchema=z.object({id:idSchema,program:sceneProgram,voice:voiceSchema,captions:z.string().max(1000).regex(/^[\x20-\x7e\n\r\t]*$/).default('')}).strict();
+  app.post('/api/automation/render',{config:{rateLimit:{max:5,timeWindow:'1 minute'}}},async(req,reply)=>{
+    const uid=auth(req,reply);if(!uid)return;
+    const data=automationSchema.parse(req.body);
+    if(!mediaReady||!codeoReady)return reply.code(503).send({error:'Video renderer unavailable.'});
+    if(data.voice.engine==='sarvam'&&(!ownerEnabled(uid)||!config.sarvamKey))return reply.code(503).send({error:'Sarvam is not configured for this owner.'});
+    if(data.voice.engine==='flite'&&!ttsReady)return reply.code(503).send({error:'Native English narration unavailable.'});
+    const existing=db.prepare('SELECT * FROM jobs WHERE id=? AND user_id=?').get(data.id,uid);
+    if(existing){const before=db.prepare('SELECT program,voice FROM automation_runs WHERE job_id=? AND user_id=?').get(data.id,uid);if(!before||before.program!==JSON.stringify(data.program)||before.voice!==JSON.stringify(data.voice)||JSON.parse(String(existing.input)).captions!==data.captions)return reply.code(409).send({error:'Run ID already used for different input.'});return reply.code(200).send(job(existing));}
+    const fs=await statfs(root);
+    const active=Number(db.prepare("SELECT count(*) n FROM jobs WHERE status IN ('queued','running')").get()?.n);
+    const mine=Number(db.prepare('SELECT count(*) n FROM jobs WHERE user_id=?').get(uid)?.n);
+    const all=Number(db.prepare('SELECT count(*) n FROM jobs').get()?.n);
+    const used=Number(db.prepare('SELECT coalesce(sum(bytes),0) n FROM assets').get()?.n)+db.prepare("SELECT result FROM jobs WHERE status='completed'").all().reduce((n,r)=>n+Number(JSON.parse(String(r.result)).bytes??0),0);
+    if(active>=4||mine>=20||all>=100||used+(active+1)*128*1024**2>maxStorage||fs.bavail*fs.bsize<Math.max(512*1024**2,(active+1)*256*1024**2))return reply.code(409).send({error:'Queue or storage limit reached.'});
+    const input={title:data.program.title,ratio:data.program.ratio,clips:[],captions:data.captions,audio:false,narration:'',voice:'slt'};
+    try{db.exec('BEGIN IMMEDIATE');db.prepare("INSERT INTO jobs VALUES(?,?,?,'queued','Waiting for automation',0,?,NULL,NULL)").run(data.id,uid,JSON.stringify(input),Date.now());db.prepare('INSERT INTO automation_runs VALUES(?,?,?,?)').run(data.id,uid,JSON.stringify(data.program),JSON.stringify(data.voice));db.exec('COMMIT')}catch{db.exec('ROLLBACK');return reply.code(409).send({error:'Run ID is unavailable.'});}
+    const result=job(db.prepare('SELECT * FROM jobs WHERE id=?').get(data.id)!);void pump();return reply.code(202).send(result);
+  });
+  app.get('/api/automation/runs',async(req,reply)=>{const uid=auth(req,reply);if(!uid)return;return db.prepare('SELECT j.* FROM jobs j JOIN automation_runs a ON a.job_id=j.id WHERE j.user_id=? ORDER BY j.created DESC LIMIT 20').all(uid).map(job)});
+  let publishing=false;
+  const attempt=(r:Row)=>({id:r.id,jobId:r.job_id,platform:r.platform,title:r.title,scheduled:r.scheduled,status:r.status,profile:r.profile,sha256:r.sha256,receipt:r.receipt?JSON.parse(r.receipt):null,updated:r.updated});
+  app.get('/api/automation/publications',async(req,reply)=>{const uid=auth(req,reply);if(!uid)return;return db.prepare('SELECT * FROM publish_attempts WHERE user_id=? ORDER BY created DESC LIMIT 100').all(uid).map(attempt)});
+  app.post('/api/automation/publish/:id',{config:{rateLimit:{max:5,timeWindow:'1 minute'}}},async(req,reply)=>{
+    const uid=auth(req,reply);if(!uid)return;
+    const id=idSchema.parse((req.params as {id:string}).id),data=publishSchema.parse(req.body);
+    if(!canPublish(uid))return reply.code(503).send({error:'Publishing is not configured for this owner.'});
+    if(publishing)return reply.code(429).send({error:'Another publication is being submitted.'});
+    const original=db.prepare('SELECT * FROM publish_attempts WHERE user_id=? AND job_id=? AND platform=?').get(uid,id,data.platform);
+    if(original)return reply.code(409).send({error:'Publication already exists; reconcile its existing receipt instead of resending.',attempt:attempt(original)});
+    const row=db.prepare("SELECT result FROM jobs WHERE id=? AND user_id=? AND status='completed'").get(id,uid);
+    if(!row)return reply.code(404).send({error:'Verified export not found.'});
+    if(Number(db.prepare('SELECT count(*) n FROM publish_attempts WHERE user_id=?').get(uid)?.n)>=100)return reply.code(409).send({error:'Publication ledger limit reached.'});
+    publishing=true;let uploadId:string|undefined;
+    try{
+      const path=join(jobsDir,id,'video.mp4'),manifest=JSON.parse(String(row.result));
+      if((await stat(path)).size!==manifest.bytes||manifest.bytes>32*1024*1024||await hash(path)!==manifest.sha256)return reply.code(409).send({error:'Video size or digest verification failed.'});
+      if(!db.prepare("SELECT id FROM jobs WHERE id=? AND user_id=? AND status='completed'").get(id,uid))return reply.code(404).send({error:'Export no longer exists.'});
+      uploadId=randomUUID();db.prepare("INSERT INTO publish_attempts VALUES(?,?,?,?,?,?,?,?,?,'submitting',NULL,NULL,?,?)").run(uploadId,uid,id,data.platform,data.title,data.description,data.scheduled??null,config.uploadPostProfile!,manifest.sha256,Date.now(),Date.now());
+      const receipt=await submitUpload(config.uploadPostKey!,config.uploadPostProfile!,uploadId,path,data);
+      db.prepare("UPDATE publish_attempts SET status='accepted',provider_job=?,receipt=?,updated=? WHERE id=?").run(receipt.jobId,JSON.stringify(receipt),Date.now(),uploadId);
+      return reply.code(202).send(attempt(db.prepare('SELECT * FROM publish_attempts WHERE id=?').get(uploadId)!));
+    }catch{
+      if(uploadId){db.prepare("UPDATE publish_attempts SET status='unknown',updated=? WHERE id=?").run(Date.now(),uploadId);return reply.code(202).send(attempt(db.prepare('SELECT * FROM publish_attempts WHERE id=?').get(uploadId)!));}
+      return reply.code(409).send({error:'Export unavailable; no submission was started.'});
+    }finally{publishing=false;}
+  });
+  const reconciliation=new Set<string>();
+  async function reconcile(row:Row){
+    if(reconciliation.has(row.id)||!canPublish(row.user_id)||row.profile!==config.uploadPostProfile)return;
+    reconciliation.add(row.id);
+    try{const receipt=await checkUpload(config.uploadPostKey!,row.id,row.provider_job,row.platform);db.prepare('UPDATE publish_attempts SET status=?,receipt=?,updated=? WHERE id=?').run(receipt.status,JSON.stringify(receipt),Date.now(),row.id);}
+    catch{db.prepare('UPDATE publish_attempts SET updated=? WHERE id=?').run(Date.now(),row.id);}
+    finally{reconciliation.delete(row.id);}
+  }
+  app.post('/api/automation/publications/:id/refresh',{config:{rateLimit:{max:12,timeWindow:'1 minute'}}},async(req,reply)=>{
+    const uid=auth(req,reply);if(!uid)return;const id=idSchema.parse((req.params as {id:string}).id);
+    const row=db.prepare('SELECT * FROM publish_attempts WHERE id=? AND user_id=?').get(id,uid);
+    if(!row)return reply.code(404).send({error:'Publication not found.'});
+    if(!canPublish(uid)||row.profile!==config.uploadPostProfile)return reply.code(503).send({error:'Provider configuration changed.'});
+    if(row.status!=='submitting'&&Date.now()-Number(row.updated)>10000)await reconcile(row);
+    return attempt(db.prepare('SELECT * FROM publish_attempts WHERE id=?').get(id)!);
+  });
+  const timer=setInterval(()=>{if(!closing&&config.uploadPostKey){const row=db.prepare("SELECT * FROM publish_attempts WHERE status IN ('accepted','unknown','provider-success-unverified-url') AND updated<? AND (scheduled IS NULL OR scheduled<?) ORDER BY updated LIMIT 1").get(Date.now()-30000,new Date().toISOString());if(row)void reconcile(row);}},30000);timer.unref();
   app.get('/api/jobs',async(req,reply)=>{const uid=auth(req,reply);if(!uid)return;return db.prepare('SELECT * FROM jobs WHERE user_id=? ORDER BY created DESC LIMIT 100').all(uid).map(job)});
   app.post('/api/jobs',{config:{rateLimit:{max:12,timeWindow:'1 minute'}}},async(req,reply)=>{
     const uid=auth(req,reply);if(!uid)return;if(!mediaReady)return reply.code(503).send({error:'Media backend unavailable.'});
@@ -237,7 +339,7 @@ export async function createApp(config:Config){
   });
   app.delete('/api/jobs/:id',async(req,reply)=>{
     const uid=auth(req,reply);if(!uid)return;const id=idSchema.parse((req.params as {id:string}).id);
-    const row=db.prepare('SELECT status FROM jobs WHERE id=? AND user_id=?').get(id,uid);if(!row)return reply.code(404).send({error:'Not found.'});if(row.status==='running')return reply.code(409).send({error:'Running render cannot be deleted.'});
+    const row=db.prepare('SELECT status FROM jobs WHERE id=? AND user_id=?').get(id,uid);if(!row)return reply.code(404).send({error:'Not found.'});if(row.status==='running'||db.prepare("SELECT id FROM publish_attempts WHERE job_id=? AND user_id=? AND status='submitting'").get(id,uid))return reply.code(409).send({error:'Running render cannot be deleted.'});
     db.prepare('DELETE FROM jobs WHERE id=?').run(id);await rm(join(jobsDir,id),{recursive:true,force:true});return {ok:true};
   });
   app.post('/api/jobs/:id/socialhub-draft',{config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async(req,reply)=>{
@@ -267,6 +369,6 @@ export async function createApp(config:Config){
   app.get('/',async(_req,reply)=>{const path=join(dist,'index.html');return existsSync(path)?reply.type('text/html').header('Cache-Control','no-cache').send(createReadStream(path)):reply.code(503).send('Run npm run build first.')});
   app.get('/assets/:filename',async(req,reply)=>{const {filename}=req.params as {filename:string};if(!/^[a-zA-Z0-9_-]+\.(js|css)$/.test(filename))return reply.code(404).send();const path=join(dist,'assets',filename);if(!existsSync(path))return reply.code(404).send();return reply.type(filename.endsWith('.js')?'application/javascript':'text/css').header('Cache-Control','public, max-age=31536000, immutable').send(createReadStream(path))});
   app.get('/art/:filename',async(req,reply)=>{const {filename}=req.params as {filename:string};if(!['space.webp','city.webp','forest.webp','mind.webp'].includes(filename))return reply.code(404).send();const path=join(dist,'art',filename);if(!existsSync(path))return reply.code(404).send();return reply.type('image/webp').send(createReadStream(path))});
-  app.addHook('onClose',async()=>{closing=true;while(busy)await new Promise(r=>setTimeout(r,200));db.close()});
+  app.addHook('onClose',async()=>{closing=true;clearInterval(timer);while(busy||publishing||reconciliation.size)await new Promise(r=>setTimeout(r,200));db.close()});
   return app;
 }

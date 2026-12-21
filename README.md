@@ -4,10 +4,12 @@
 
 SocialHub's north star is a consent-first content production and distribution pipeline: generate → edit → render → approve → schedule → publish → monitor. A single public origin connects the social workspace and AI Shorts & Video Factory using the same SocialHub session and immutable account ID. No automatic account matching or simulated provider success.
 
-## SocialHub Ultimate 3.0 — Version 4 merge
+## SocialHub Ultimate 4.0 — Automation & unified database
+
+See [4.0 deployment, provider contracts, migration and verification](docs/ULTIMATE-4.0.md). Includes a dedicated Video Automation tab with real FFmpeg rendering, owner-gated Sarvam Malayalam voice, and official Upload-Post submission/status integration for authorized profiles. Live provider tests require credentials.
 
 - **[/ultimate/](docs/ULTIMATE-3.0-VERIFICATION.md)** is the new private workspace for multi-channel story packages, 365-day planner, 12-platform drafts, local TF-IDF/TextRank, browser CODEO, backup and verification receipts. Existing home, server CODEO and AI/FFmpeg Factory remain intact.
-- [Standalone HTML5 — Ultimate 3.0](standalone/index.html) — save the single file and open in a current Chrome or Edge. No CDN, network or server needed for normal offline operation. Video is silent and recording duration/browser support may vary.
+- [Standalone HTML5 — Ultimate 4.0](standalone/index.html) — save the single file and open in a current Chrome or Edge. No CDN, network or server needed for normal offline operation. Video is silent and recording duration/browser support may vary.
 - [Original standalone V2](standalone/legacy-v2.html) is preserved for its separate custom-media workflows.
 - [Shared Hostinger setup](docs/SHARED-HOSTING.md) — root build, single Node listener, private SQLite, actual FFmpeg. Registration disabled by default. Host plan must support Node and rendering. Live provider capabilities are configuration-gated, not assumed.
 - [Audit and verification](docs/ULTIMATE-3.0-VERIFICATION.md) · [Real browser media receipt](docs/ULTIMATE-BROWSER-RENDER-RECEIPT.json).

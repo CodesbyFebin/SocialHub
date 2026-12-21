@@ -19,7 +19,8 @@ try{
  await page.goto(pathToFileURL(resolve('standalone/index.html')).href);
  await page.getByText('Offline / IndexedDB',{exact:false}).first().waitFor();
  await page.getByText('in the app database',{exact:true}).waitFor();
- console.log('PASS: local file and IndexedDB startup');
+ await go('Video Automation');await waitText('Standalone workspace');await page.getByRole('button',{name:'Open CODEO render studio'}).click();await page.getByRole('button',{name:'Compile',exact:true}).waitFor();
+ console.log('PASS: local file and IndexedDB startup; standalone automation navigation');
  await go('Factory Channels');await page.getByRole('button',{name:'Save All 5 to Ledger',exact:true}).click();await waitText('5/5 episodes to ledger');
  await page.getByRole('button',{name:'Save All 5 to Ledger',exact:true}).click();await waitText('5/5 episodes to ledger');
  await go('Overview');assert.match(await page.locator('[aria-label="Workspace statistics"]').textContent(),/Episodes saved5/);

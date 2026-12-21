@@ -48,11 +48,11 @@ export function makeSrt(text:string,duration:number){
 }
 export async function hash(path:string){const h=createHash('sha256');for await(const chunk of createReadStream(path))h.update(chunk);return h.digest('hex')}
 const base=['-hide_banner','-nostdin','-loglevel','error','-y','-filter_threads','1','-filter_complex_threads','1'];
-export async function render(dir:string,input:RenderInput,assets:Map<string,{path:string;info:MediaInfo}>,update:(stage:string,progress:number)=>void){
+export async function render(dir:string,input:RenderInput,assets:Map<string,{path:string;info:MediaInfo}>,update:(stage:string,progress:number)=>void,externalVoice?:{engine:string;model:string;language:string;speaker:string;requestId:string;duration:number;sha256:string}){
   await mkdir(dir,{recursive:true,mode:0o700});const [w,h]=encoders[input.ratio];const total=input.clips.reduce((s,c)=>s+c.duration,0);
   const srt=makeSrt(input.captions,total);
   if(srt)await writeFile(join(dir,'captions.srt'),srt);
-  if(input.narration.trim()){
+  if(input.narration.trim()&&!externalVoice){
     if(!/^[\x20-\x7E\n\r\t]+$/.test(input.narration))throw new Error('Offline English voiceover supports ASCII text only.');
     update('Synthesizing offline voiceover',3);
     await writeFile(join(dir,'narration.txt'),input.narration);
@@ -95,7 +95,7 @@ export async function render(dir:string,input:RenderInput,assets:Map<string,{pat
   await command('ffmpeg',[...base,'-threads','1','-i','video.mp4','-vf',`fps=${6/total},scale=240:240:force_original_aspect_ratio=decrease,pad=240:240:(ow-iw)/2:(oh-ih)/2:color=0x101018,tile=3x2:padding=4:margin=4`,'-frames:v','1','-threads:v','1','-q:v','3',sheet],{cwd:dir,timeout:30000});
   const sheetInfo=await probe(join(dir,sheet),{kind:'image',format:'jpeg_pipe'});
   for(const n of [...names,'concat.txt','narration.txt','narration.wav'])await rm(join(dir,n),{force:true});
-  const manifest={version:2,engine:'FFmpeg',title:input.title,ratio:input.ratio,source:input.clips,voiceover:input.narration.trim()?{engine:'libflite',voice:input.voice,language:'English'}:null,captionTiming:srt?'estimated equal intervals (not speech recognition)':'none',...info,bytes:(await stat(path)).size,sha256:await hash(path),contactSheet:{width:sheetInfo.width,height:sheetInfo.height,bytes:(await stat(join(dir,sheet))).size,sha256:await hash(join(dir,sheet))}};
+  const manifest={version:2,engine:'FFmpeg',title:input.title,ratio:input.ratio,source:input.clips,voiceover:externalVoice??(input.narration.trim()?{engine:'libflite',voice:input.voice,language:'English'}:null),captionTiming:srt?'estimated equal intervals (not speech recognition)':'none',...info,bytes:(await stat(path)).size,sha256:await hash(path),contactSheet:{width:sheetInfo.width,height:sheetInfo.height,bytes:(await stat(join(dir,sheet))).size,sha256:await hash(join(dir,sheet))}};
   await writeFile(join(dir,'manifest.json'),JSON.stringify(manifest,null,2));
   return manifest;
 }

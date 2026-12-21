@@ -1,3 +1,4 @@
+import Automation from "./Automation";
 import {api,listRecords,OFFLINE,saveVideo,loadVideos,deleteVideo} from "./records";
 import {validateValue,collectionOf} from "../../socialhub/shared/ultimate-records";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -370,7 +371,7 @@ const TABS = [
   { id: "plan", label: "Ledger 365", icon: CalendarDays },
   { id: "api", label: "API + n8n blueprint", icon: PlugZap },
 ] as const;
-type TabId = (typeof TABS)[number]["id"] | "qa" | "n8n" | "overview" | "drafts" | "pipeline" | "platforms12" | "aifactory" | "codeo" | "media" | "exports" | "settings";
+type TabId = (typeof TABS)[number]["id"] | "qa" | "n8n" | "overview" | "drafts" | "pipeline" | "platforms12" | "aifactory" | "codeo" | "media" | "exports" | "settings" | "automation";
 type SocialView = "feed" | "explore" | "inbox" | "channels";
 interface StudioPreset { idea: string; storyType: string; target: string; platform: string }
 
@@ -1827,7 +1828,7 @@ function SocialHub({ items, queueItems, ledger, configs, view, setView, copied, 
   );
 }
 
-/* ================= SOCIALHUB ULTIMATE 3.0 WORKSPACE ================= */
+/* ================= SOCIALHUB ULTIMATE 4.0 WORKSPACE ================= */
 const wsCard = "rounded-3xl border border-[#26262f] bg-[#15151a] p-4 sm:p-5";
 const wsInput = "w-full rounded-2xl border border-[#2a2a33] bg-black/30 px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#b499ff] [overflow-wrap:anywhere]";
 const wsLabel = "mb-1 block text-[11px] font-black uppercase tracking-widest text-[#a0a0a0]";
@@ -1929,7 +1930,7 @@ function Overview({ ws }: { ws: any }) {
       <section className="relative mt-4 overflow-hidden rounded-[2rem] border border-[#26262f] bg-[#15151a]">
         <div className="grid md:grid-cols-[1.25fr_1fr]">
           <div className="p-5 sm:p-7">
-            <p className="text-[11px] font-black tracking-[0.2em] text-[#b499ff]">SOCIALHUB ULTIMATE 3.0 WORKSPACE</p>
+            <p className="text-[11px] font-black tracking-[0.2em] text-[#b499ff]">SOCIALHUB ULTIMATE 4.0 WORKSPACE</p>
             <h1 className="mt-2 text-[clamp(1.7rem,5.5vw,3rem)] font-black leading-[1.05]">
               Overview — <span className="sh2-logo">one factory,</span> 12 destinations
             </h1>
@@ -3632,6 +3633,7 @@ export default function App() {
       { label: "Factory Channels", tab: "today", icon: Clapperboard },
       { label: "Story Template Studio", tab: "studio", icon: Sparkles },
       { label: "AI & Video Factory", tab: "aifactory", icon: Film },
+      { label: "Video Automation", tab: "automation", icon: Workflow },
       { label: "CODEO Studio", tab: "codeo", icon: Code, badge: projectRecords.length ? String(projectRecords.length) : undefined },
       { label: "Media library", tab: "media", icon: ImageIcon, badge: "12" },
       { label: "Render exports", tab: "exports", icon: FolderOpen, badge: renderRecords.length ? String(renderRecords.length) : undefined },
@@ -3648,9 +3650,9 @@ export default function App() {
   return (
     <div data-safe-area-inset-root className="min-h-screen overflow-x-clip bg-[#0a0a0d]" style={{ boxSizing: "border-box", paddingTop: "var(--safe-area-inset-top)" }}>
       <div className="flex min-h-[calc(100dvh-var(--safe-area-inset-top))] w-full items-stretch">
-        {/* ===== SocialHub Ultimate 3.0 sidebar ===== */}
+        {/* ===== SocialHub Ultimate 4.0 sidebar ===== */}
         <aside className="sticky top-[var(--safe-area-inset-top)] hidden h-[calc(100dvh-var(--safe-area-inset-top))] w-64 shrink-0 flex-col overflow-y-auto border-r border-[#26262f] bg-[#0a0a0d] p-4 lg:flex" aria-label="Workspace">
-          <p className="sh2-logo text-[26px] font-black leading-none tracking-tight">SocialHub Ultimate 3.0</p>
+          <p className="sh2-logo text-[26px] font-black leading-none tracking-tight">SocialHub Ultimate 4.0</p>
           <p className="mt-1.5 text-[12px] leading-snug text-[#a0a0a0]">Monopoly First Shorts Factory · 5 daily channels + All-Stories + Channel 00 test</p>
           <button onClick={() => setCreateOpen(true)} className="sh2-grad mt-4 inline-flex items-center justify-center gap-2 rounded-full px-4 py-2.5 text-sm font-black text-white transition hover:brightness-110 active:scale-95">
             <Plus size={16} /> Create episode
@@ -3684,7 +3686,7 @@ export default function App() {
           {/* Mobile top bar + collapsible menu */}
           <div className="sticky top-[var(--safe-area-inset-top)] z-30 border-b border-[#26262f] bg-[#0a0a0d]/95 px-3 py-2.5 backdrop-blur lg:hidden" data-safe-area-sticky-top>
             <div className="flex items-center gap-2">
-              <span className="sh2-logo text-xl font-black leading-none">SocialHub Ultimate 3.0</span>
+              <span className="sh2-logo text-xl font-black leading-none">SocialHub Ultimate 4.0</span>
               <span className="hidden min-[420px]:inline rounded-full bg-[#15151a] px-2 py-0.5 text-[10px] font-bold text-[#b499ff]">Shorts Factory</span>
               <button onClick={() => setMenuOpen((o) => !o)} aria-expanded={menuOpen} aria-label="Toggle workspace menu"
                 className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-[#2a2a33] bg-[#15151a] px-3.5 py-2 text-[12.5px] font-black text-white active:scale-95">
@@ -3814,6 +3816,7 @@ export default function App() {
         {tab === "pipeline" && <ContentPipeline ws={ws} />}
         {tab === "platforms12" && <Platforms12 ws={ws} />}
         {tab === "aifactory" && <AiVideoFactory ws={ws} />}
+        {tab === "automation" && <Automation go={go} />}
         {tab === "codeo" && <CodeoStudio ws={ws} />}
         {tab === "media" && <MediaLibrary ws={ws} />}
         {tab === "exports" && <RenderExports ws={ws} />}

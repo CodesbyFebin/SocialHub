@@ -76,5 +76,5 @@ jobs:
       - run: node tests/ultimate-hosted-browser.mjs
       - uses: actions/upload-artifact@v4
         with:
-          name: SocialHub-Ultimate-3.0-HTML5
+          name: SocialHub-Ultimate-4.0-HTML5
           path: standalone/index.html
