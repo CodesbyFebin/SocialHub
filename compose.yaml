@@ -1,6 +1,8 @@
 services:
   socialhub:
-    build: ./apps/socialhub
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.socialhub-v3
     environment:
       NODE_ENV: production
       PUBLIC_ORIGIN: https://${DOMAIN:?DOMAIN required}

@@ -8,3 +8,7 @@
 **/playwright-report/
 *.log
 *.sqlite*
+
+**/dist-offline/
+verification/
+!.env.shared.example

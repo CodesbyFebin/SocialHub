@@ -8,7 +8,7 @@ import {writeFile,rm,statfs,stat,readFile} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
 import {z} from 'zod';
 import {analyze,generateScript,generateLocalScript} from './ai.ts';
-import {sceneProgram,compileSceneMedia,type SceneProgram} from './code2video.ts';
+import {sceneProgram,compileSceneMedia,sceneRendererReady,type SceneProgram} from './code2video.ts';
 import {parseRepository,scanPublicRepository,repositoryProgram,storyboardSrt,RepositoryError,type RepoSnapshot} from './codeo.ts';
 import {command,detect,probe,render,renderSchema,makeSrt,type MediaInfo,type RenderInput} from './media.ts';
 
@@ -17,7 +17,7 @@ const sha=(s:string)=>createHash('sha256').update(s).digest('hex');
 const credentials=z.object({email:z.email().max(254).transform(s=>s.toLowerCase()),password:z.string().min(12).max(128),invite:z.string().max(256).optional()}).strict();
 const idSchema=z.string().uuid();
 type Row=Record<string,any>;
-export type Config={dataDir:string;origin:string;production:boolean;invite?:string;openaiKey?:string;openaiModel?:string;maxStorage?:number;distDir?:string;socialhubOrigin?:string;ollamaOrigin?:string;ollamaModel?:string};
+export type Config={dataDir:string;origin:string;production:boolean;invite?:string;openaiKey?:string;openaiModel?:string;maxStorage?:number;distDir?:string;socialhubOrigin?:string;ollamaOrigin?:string;ollamaModel?:string;socialRequest?:typeof fetch};
 export async function createApp(config:Config){
   if(config.production&&(!config.origin.startsWith('https://')||(!config.socialhubOrigin&&(!config.invite||config.invite.length<24))))throw new Error('Production requires HTTPS APP_ORIGIN and a registration key of at least 24 characters.');
   const root=resolve(config.dataDir),assetsDir=join(root,'assets'),jobsDir=join(root,'jobs'),dist=resolve(config.distDir??'dist');
@@ -56,7 +56,7 @@ export async function createApp(config:Config){
     const token=req.cookies.socialhub_session;
     if(!token||!/^[A-Za-z0-9_-]{32,128}$/.test(token))return reply.code(401).send({error:'Sign in to SocialHub.'});
     try{
-      const r=await fetch(new URL('/api/auth/me',sharedOrigin),{headers:{cookie:'socialhub_session='+token},redirect:'error',signal:AbortSignal.timeout(5000)});
+      const r=await (config.socialRequest??fetch)(new URL('/api/auth/me',sharedOrigin),{headers:{cookie:'socialhub_session='+token},redirect:'error',signal:AbortSignal.timeout(5000)});
       if(!r.ok)return reply.code(r.status===401?401:503).send({error:'SocialHub session unavailable.'});
       const u=z.object({id:z.string().uuid(),email:z.email()}).parse(await r.json());
       db.prepare('INSERT OR IGNORE INTO users(id,email,password,created) VALUES(?,?,?,?)').run(u.id,u.id+'@socialhub.invalid','!socialhub-sso',Date.now());
@@ -90,10 +90,11 @@ export async function createApp(config:Config){
   });
   app.post('/api/logout',async(req,reply)=>{if(req.cookies.factory)db.prepare('DELETE FROM sessions WHERE token=?').run(sha(req.cookies.factory));reply.clearCookie('factory',{path:'/',secure:config.production,sameSite:'strict',httpOnly:true});return {ok:true}});
   app.get('/api/me',async(req,reply)=>{const id=auth(req,reply);if(!id)return;const row=db.prepare('SELECT email FROM users WHERE id=?').get(id);return {email:sharedUsers.get(req)?.email??row?.email}});
-  let mediaReady=false,ttsReady=false;try{const enc=await command('ffmpeg',['-hide_banner','-encoders'],{timeout:5000});const filters=await command('ffmpeg',['-hide_banner','-filters'],{timeout:5000});await command('ffprobe',['-version'],{timeout:5000});ttsReady=filters.includes('flite');mediaReady=enc.includes('libx264')&&enc.includes('aac')&&filters.includes('subtitles')}catch{}
+  let mediaReady=false,ttsReady=false;try{const enc=await command('ffmpeg',['-hide_banner','-encoders'],{timeout:5000});const filters=await command('ffmpeg',['-hide_banner','-filters'],{timeout:5000});await command('ffprobe',['-version'],{timeout:5000});ttsReady=filters.includes('flite');mediaReady=enc.includes('libx264')&&enc.includes('aac')&&filters.includes('subtitles')&&filters.includes('zoompan')}catch{}
+  const codeoReady=await sceneRendererReady();
   const externalAI=Boolean(config.openaiKey&&config.openaiModel),localModel=Boolean(config.ollamaOrigin&&config.ollamaModel);
-  app.get('/api/health',async(_req,reply)=>reply.code(mediaReady?200:503).send({status:mediaReady?'ready':'media-unavailable',ffmpeg:mediaReady}));
-  app.get('/api/capabilities',async(req,reply)=>{if(!auth(req,reply))return;return {ffmpeg:mediaReady,localAnalysis:true,tts:ttsReady,externalAI,externalModel:externalAI?config.openaiModel:null,localModel:localModel?config.ollamaModel:null,registrationKeyRequired:Boolean(config.invite),maxDuration:90,maxUploadMiB:32,codeo:{publicGitHubScan:true,layouts:['card','title','code','metric'],motion:['still','zoom'],maxProjects:50}}});
+  app.get('/api/health',async(_req,reply)=>reply.code(mediaReady?200:503).send({status:mediaReady?'ready':'media-unavailable',ffmpeg:mediaReady,codeo:codeoReady}));
+  app.get('/api/capabilities',async(req,reply)=>{if(!auth(req,reply))return;return {ffmpeg:mediaReady,localAnalysis:true,tts:ttsReady,externalAI,externalModel:externalAI?config.openaiModel:null,localModel:localModel?config.ollamaModel:null,registrationKeyRequired:Boolean(config.invite),maxDuration:90,maxUploadMiB:32,codeo:{sceneRenderer:codeoReady,publicGitHubScan:true,layouts:['card','title','code','metric'],motion:['still','zoom'],maxProjects:50}}});
   app.post('/api/analyze',async(req,reply)=>{if(!auth(req,reply))return;const body=z.object({text:z.string().trim().min(10).max(10000)}).parse(req.body);return analyze(body.text)});
   app.post('/api/generate',{config:{rateLimit:{max:5,timeWindow:'1 minute'}}},async(req,reply)=>{
     if(!auth(req,reply))return;
@@ -163,7 +164,7 @@ export async function createApp(config:Config){
   app.get('/api/assets',async(req,reply)=>{const id=auth(req,reply);if(!id)return;return db.prepare('SELECT * FROM assets WHERE user_id=? ORDER BY created DESC').all(id).map(asset)});
   let uploadBusy=false;
   app.post('/api/code2video',{config:{rateLimit:{max:3,timeWindow:'1 minute'}}},async(req,reply)=>{
-    const uid=auth(req,reply);if(!uid)return;if(!mediaReady)return reply.code(503).send({error:'FFmpeg unavailable.'});
+    const uid=auth(req,reply);if(!uid)return;if(!mediaReady||!codeoReady)return reply.code(503).send({error:'FFmpeg or CODEO scene renderer unavailable.'});
     const program=sceneProgram.parse(req.body);
     if(uploadBusy)return reply.code(429).send({error:'Media compilation busy.'});
     const count=Number(db.prepare('SELECT count(*) n FROM assets WHERE user_id=?').get(uid)?.n);
@@ -217,7 +218,7 @@ export async function createApp(config:Config){
       for(const c of input.clips){const a=db.prepare('SELECT info FROM assets WHERE id=? AND user_id=?').get(c.assetId,row.user_id);if(!a)throw new Error('Missing source.');media.set(c.assetId,{path:join(assetsDir,c.assetId),info:JSON.parse(String(a.info))})}
       const result=await render(dir,input,media,(stage,n)=>db.prepare('UPDATE jobs SET stage=?,progress=? WHERE id=?').run(stage,n,id));
       db.prepare("UPDATE jobs SET status='completed',stage='Verified export',progress=100,result=? WHERE id=?").run(JSON.stringify(result),id);
-    }catch(e){await rm(dir,{recursive:true,force:true});const msg=e instanceof Error&&e.message.startsWith('Narration exceeds timeline')?e.message:'Media processing failed. Verify the source media, caption length and server codec availability.';db.prepare("UPDATE jobs SET status='failed',stage='Render failed',error=? WHERE id=?").run(msg,id)}
+    }catch(e){const stage=String(db.prepare('SELECT stage FROM jobs WHERE id=?').get(id)?.stage??'Unknown');const detail=e instanceof Error?e.message:'Unknown error';console.error('Render job '+id+' failed at '+stage+': '+detail.replaceAll(root,'[private-dir]').replace(/[^\x20-\x7E]/g,' ').slice(0,550));await rm(dir,{recursive:true,force:true});const msg=e instanceof Error&&e.message.startsWith('Narration exceeds timeline')?e.message:'Media processing failed. Verify the source media, caption length and server codec availability.';db.prepare("UPDATE jobs SET status='failed',stage='Render failed',error=? WHERE id=?").run(msg,id)}
     finally{busy=false;void pump()}
   }
   app.get('/api/jobs',async(req,reply)=>{const uid=auth(req,reply);if(!uid)return;return db.prepare('SELECT * FROM jobs WHERE user_id=? ORDER BY created DESC LIMIT 100').all(uid).map(job)});
@@ -248,7 +249,7 @@ export async function createApp(config:Config){
     const manifest=JSON.parse(row.result);if(manifest.bytes>8*1024*1024)return reply.code(413).send({error:'SocialHub draft limit is 8 MiB. Download the original or render a shorter video.'});
     try{
       const video=await readFile(join(jobsDir,id,'video.mp4'));
-      const r=await fetch(new URL('/api/factory/import',sharedOrigin),{method:'POST',redirect:'error',headers:{cookie:'socialhub_session='+req.cookies.socialhub_session,'origin':config.origin,'x-socialhub-request':'1','content-type':'application/json'},body:JSON.stringify({jobId:id,platform:data.platform,caption:data.caption,sha256:manifest.sha256,duration:manifest.duration,video:video.toString('base64')}),signal:AbortSignal.timeout(15000)});
+      const r=await (config.socialRequest??fetch)(new URL('/api/factory/import',sharedOrigin),{method:'POST',redirect:'error',headers:{cookie:'socialhub_session='+req.cookies.socialhub_session,'origin':config.origin,'x-socialhub-request':'1','content-type':'application/json'},body:JSON.stringify({jobId:id,platform:data.platform,caption:data.caption,sha256:manifest.sha256,duration:manifest.duration,video:video.toString('base64')}),signal:AbortSignal.timeout(15000)});
       const payload=await r.json().catch(()=>({error:'SocialHub import failed.'}));if(!r.ok)return reply.code(r.status>=400&&r.status<500?r.status:502).send({error:'SocialHub draft import rejected (HTTP '+r.status+').'});
       const receipt=z.object({id:z.string(),mediaId:z.string(),status:z.literal('private-draft'),alreadyImported:z.boolean().optional()}).parse(payload);
       return reply.code(r.status===201?201:200).send(receipt);

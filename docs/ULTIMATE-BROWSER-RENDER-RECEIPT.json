@@ -1,0 +1,35 @@
+{
+  "meta": {
+    "renderId": "render-dad4289a-d97f-4a14-b6fc-d118e3dd4385",
+    "title": "Ultimate real video proof",
+    "format": "MP4",
+    "seconds": 2,
+    "date": "2026-12-21T15:31:08.351Z",
+    "projectId": "codeo-d8926b02",
+    "ratio": "9:16",
+    "sha256": "43f74f88a081b3415022521b5a88ab75849694dc3c0d563b08d14c67ba11c37d",
+    "bytes": 255136,
+    "width": 720,
+    "height": 1280,
+    "mime": "video/mp4;codecs=avc1.420020",
+    "plannedSeconds": 2,
+    "engine": "Canvas 2D + MediaRecorder",
+    "audio": false,
+    "verification": "client-generated receipt, not a server or provider attestation"
+  },
+  "probe": {
+    "programs": [],
+    "stream_groups": [],
+    "streams": [
+      {
+        "codec_name": "h264",
+        "width": 720,
+        "height": 1280
+      }
+    ],
+    "format": {
+      "duration": "2.306833",
+      "size": "255136"
+    }
+  }
+}
