@@ -1,3 +1,5 @@
+<img width="1024" height="768" alt="socialhub-full-workflow-25-frame" src="https://github.com/user-attachments/assets/ac487e6d-0189-4517-aa4d-d26f4cfe6a21" />
+
 # SocialHub — CodesbyFebin
 
 **One workspace. Every authorized platform. One content factory.**
@@ -5,6 +7,7 @@
 SocialHub's north star is a consent-first content production and distribution pipeline: generate → edit → render → approve → schedule → publish → monitor. A single public origin connects the social workspace and AI Shorts & Video Factory using the same SocialHub session and immutable account ID. No automatic account matching or simulated provider success.
 
 ## SocialHub Ultimate 3.0 — Version 4 merge
+<img width="1280" height="640" alt="socialhub-social-preview" src="https://github.com/user-attachments/assets/4b744f31-53e1-474d-9bd4-c12e1f2bd133" />
 
 - **[/ultimate/](docs/ULTIMATE-3.0-VERIFICATION.md)** is the new private workspace for multi-channel story packages, 365-day planner, 12-platform drafts, local TF-IDF/TextRank, browser CODEO, backup and verification receipts. Existing home, server CODEO and AI/FFmpeg Factory remain intact.
 - [Standalone HTML5 — Ultimate 3.0](standalone/index.html) — save the single file and open in a current Chrome or Edge. No CDN, network or server needed for normal offline operation. Video is silent and recording duration/browser support may vary.
