@@ -1,0 +1,56 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root{
+  --bg:#0a0a0d;
+  --bg2:#101016;
+  --surface:#15151a;
+  --surface2:#1b1b22;
+  --line:#26262f;
+  --violet:#b499ff;
+  --pink:#ed4383;
+  --sh2-grad:linear-gradient(135deg,#ff8a3d 0%,#ed4383 52%,#8b5cf6 100%);
+  --ink:#f4f1e6;
+  --muted:#a7b3cc;
+  --gold:#f2b705;
+  --gold2:#ffd84d;
+  --red:#e63946;
+  --green:#1db954;
+  --cream:#fff6d8;
+}
+html{background:var(--bg)}
+body{background:var(--bg);color:var(--ink);font-family:'Space Grotesk','Noto Sans Malayalam',system-ui,sans-serif}
+.font-display{font-family:'Archivo Black','Noto Sans Malayalam',system-ui,sans-serif}
+.font-mal{font-family:'Noto Sans Malayalam','Space Grotesk',sans-serif}
+@keyframes kenburns{from{transform:scale(1.02) translateY(0)}to{transform:scale(1.18) translateY(-2.5%)}}
+.kenburns{animation:kenburns 12s ease-in-out forwards}
+@keyframes popin{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
+.popin{animation:popin .35s ease both}
+@keyframes blinkdot{0%,100%{opacity:1}50%{opacity:.25}}
+.blink{animation:blinkdot 1.2s infinite}
+.caption-outline{text-shadow:3px 3px 0 #000,-2px -2px 0 #000,2px -2px 0 #000,-2px 2px 0 #000,0 6px 18px rgba(0,0,0,.8)}
+.thumb-outline{text-shadow:4px 4px 0 #000,-3px -3px 0 #000,3px -3px 0 #000,-3px 3px 0 #000,0 10px 24px rgba(0,0,0,.85)}
+::selection{background:var(--gold);color:#111}
+input,select{color-scheme:dark}
+/* SocialHub identity (pasted-code dark #0a0a0a + brand gradients) */
+:root{
+  --sh-bg:#0a0a0a; --sh-card:#161616; --sh-elevated:#1c1c1c; --sh-line:#222222;
+  --sh-muted:#a0a0a0; --sh-faint:#666666;
+  --sh-brand:linear-gradient(135deg,#667eea 0%,#f093fb 100%);
+  --sh-instagram:linear-gradient(135deg,#f094fb 0%,#f5576c 50%,#ffd200 100%);
+  --sh-youtube:linear-gradient(135deg,#ff0000 0%,#cc0000 100%);
+  --sh-facebook:linear-gradient(135deg,#1877f2 0%,#0d5b99 100%);
+  --sh-telegram:linear-gradient(135deg,#0088cc 0%,#006699 100%);
+}
+.sh-brand-gradient{background:var(--sh-brand)}
+.sh-social-logo{background:var(--sh-brand);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;color:transparent}
+.no-scrollbar{scrollbar-width:none;-ms-overflow-style:none}
+.no-scrollbar::-webkit-scrollbar{display:none}
+/* SocialHub 2.0 workspace identity */
+.sh2-grad{background:var(--sh2-grad)}
+.sh2-logo{background:var(--sh2-grad);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;color:transparent}
+.sh2-panel{background:#15151a;border:1px solid #26262f}
+textarea{color-scheme:dark}
+:root{--safe-area-inset-top:env(safe-area-inset-top,0px)}
+@media(prefers-reduced-motion:reduce){*,*::after,*::before{animation-duration:.01ms!important;scroll-behavior:auto!important}}

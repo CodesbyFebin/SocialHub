@@ -1,0 +1,13 @@
+.git
+**/node_modules
+**/dist
+**/dist-offline
+**/data
+**/test-results
+**/playwright-report
+.env
+.env.*
+standalone
+verification
+*.sqlite*
+*.zip

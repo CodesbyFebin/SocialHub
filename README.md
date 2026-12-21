@@ -4,13 +4,13 @@
 
 SocialHub's north star is a consent-first content production and distribution pipeline: generate → edit → render → approve → schedule → publish → monitor. A single public origin connects the social workspace and AI Shorts & Video Factory using the same SocialHub session and immutable account ID. No automatic account matching or simulated provider success.
 
-## Standalone HTML5 edition
+## SocialHub Ultimate 3.0 — Version 4 merge
 
-[Download SocialHub 2.0 + CODEO Studio (single HTML file)](https://raw.githubusercontent.com/CodesbyFebin/SocialHub/main/standalone/index.html). Save the file and open it locally in a recent Chrome or Edge browser. No installation, server or network connection is required at runtime.
-
-The standalone edition includes the 12-platform draft workspace, extractive TF-IDF/TextRank script analysis, CODEO JSON scene editing, Canvas/MediaRecorder video rendering (MP4 when supported, WebM otherwise), local reminders and IndexedDB persistence. Video exports include SHA-256 receipts. Browser recording is silent and may differ from the planned duration; keep the tab visible while recording. Browser storage is device/profile specific. JSON backups do not include rendered video bytes; download those separately.
-
-This is a separate offline edition, not a replacement for the authenticated hosted app. It does not perform OAuth, LLM generation, background scheduling or external platform publishing. Marking a post as sent is a local manual record only.
+- **[/ultimate/](docs/ULTIMATE-3.0-VERIFICATION.md)** is the new private workspace for multi-channel story packages, 365-day planner, 12-platform drafts, local TF-IDF/TextRank, browser CODEO, backup and verification receipts. Existing home, server CODEO and AI/FFmpeg Factory remain intact.
+- [Standalone HTML5 — Ultimate 3.0](standalone/index.html) — save the single file and open in a current Chrome or Edge. No CDN, network or server needed for normal offline operation. Video is silent and recording duration/browser support may vary.
+- [Original standalone V2](standalone/legacy-v2.html) is preserved for its separate custom-media workflows.
+- [Shared Hostinger setup](docs/SHARED-HOSTING.md) — root build, single Node listener, private SQLite, actual FFmpeg. Registration disabled by default. Host plan must support Node and rendering. Live provider capabilities are configuration-gated, not assumed.
+- [Audit and verification](docs/ULTIMATE-3.0-VERIFICATION.md) · [Real browser media receipt](docs/ULTIMATE-BROWSER-RENDER-RECEIPT.json).
 
 ## Current release
 
@@ -23,7 +23,7 @@ This is a separate offline edition, not a replacement for the authenticated host
 
 See [capability matrix](docs/PLATFORMS.md), [content pipeline](docs/PIPELINE.md) and [VPS acceptance gates](docs/VPS-ACCEPTANCE.md). [Factory docs](apps/factory/README.md), [SocialHub docs](apps/socialhub/README.md).
 
-## Deployment
+## Optional VPS deployment
 
 Requires Node 24, FFmpeg/FFprobe with libflite/libx264/AAC, SQLite storage, and a Hostinger VPS or equivalent Docker host. Do not deploy the renderer to a shared static host.
 

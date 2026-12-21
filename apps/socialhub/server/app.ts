@@ -7,6 +7,7 @@ import {existsSync,mkdirSync,readFileSync,writeFileSync,chmodSync,readdirSync,cr
 import {resolve,dirname} from 'node:path';
 import {z} from 'zod';
 import {openDb} from './db.ts';
+import {attachUltimate} from './ultimate.ts';
 import {attachPipeline} from './pipeline.ts';
 import {digest,randomToken,passwordHash,verifyPassword,vault} from './security.ts';
 import {connectorService,providerMeta,ProviderError} from './connectors.ts';
@@ -26,7 +27,7 @@ function keyFor(env:NodeJS.ProcessEnv,dbPath:string){
  if(!existsSync(path))writeFileSync(path,randomBytes(32),{mode:0o600,flag:'wx'});
  return readFileSync(path);
 }
-export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?:Buffer;fetcher?:typeof fetch;serveStatic?:boolean;pipelineIntervalMs?:number}={}){
+export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?:Buffer;fetcher?:typeof fetch;serveStatic?:boolean;distDir?:string;pipelineIntervalMs?:number}={}){
  const env=opts.env??process.env;
  const dbPath=opts.dbPath??env.DATABASE_PATH??resolve('data/socialhub.sqlite');
  const origin=new URL(env.PUBLIC_ORIGIN??'http://localhost:3000').origin;
@@ -84,11 +85,13 @@ export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?
   const code=err instanceof ProviderError?err.status:err.statusCode&&err.statusCode>=400&&err.statusCode<600?err.statusCode:500;
   reply.code(code).send({error:code===500?'Unexpected server error':err instanceof ProviderError?err.message:code===429?'Rate limit reached':err.message?.slice(0,200)||'Request failed'});
  });
- app.get('/api/health',async()=>({ok:true,version:'2.0.0',database:db.prepare('SELECT 1 AS ok').get()?.ok===1}));
- app.get('/api/config',async()=>({googleOAuth:connector.oauthReady(),registrationOpen:env.REGISTRATION_OPEN!=='false'}));
+ attachUltimate(app,db,req=>userFor(req).id);
+ app.get('/api/health',async()=>({ok:true,version:'3.0.0',database:db.prepare('SELECT 1 AS ok').get()?.ok===1}));
+ app.get('/api/config',async()=>({googleOAuth:connector.oauthReady(),registrationOpen:env.REGISTRATION_OPEN!=='false',registrationInviteRequired:Boolean(env.SOCIALHUB_REGISTRATION_KEY)}));
  app.post('/api/auth/register',{config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async(req,reply)=>{
   if(env.REGISTRATION_OPEN==='false')return reply.code(403).send({error:'Registration closed'});
-  const {email,name,password}=safeParse(registerSchema,req.body);
+  const {email,name,password,invite}=safeParse(registerSchema.extend({invite:z.string().max(256).optional()}),req.body);
+  if(env.SOCIALHUB_REGISTRATION_KEY && (!invite || digest(invite)!==digest(env.SOCIALHUB_REGISTRATION_KEY)))return reply.code(403).send({error:'Registration invitation required.'});
   if(db.prepare('SELECT id FROM users WHERE email=?').get(email))return reply.code(409).send({error:'Account already exists'});
   const pw=await passwordHash(password);
   let user:User;try{user=addUser(email,name,pw,null)}catch{return reply.code(409).send({error:'Account already exists'});}
@@ -228,13 +231,28 @@ export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?
   if(range){const m=/^bytes=(\d+)-(\d*)$/.exec(range);if(!m)return reply.code(416).header('Content-Range','bytes */'+bytes.length).send();const start=Number(m[1]),end=m[2]?Math.min(Number(m[2]),bytes.length-1):bytes.length-1;if(start>=bytes.length||end<start)return reply.code(416).header('Content-Range','bytes */'+bytes.length).send();return reply.code(206).header('Content-Range',`bytes ${start}-${end}/${bytes.length}`).send(bytes.subarray(start,end+1));}
   return reply.send(bytes);
  });
- if(opts.serveStatic!==false&&existsSync(resolve('dist/index.html'))){
-  const root=resolve('dist');
+ if(opts.serveStatic!==false&&existsSync(resolve(opts.distDir??'dist','index.html'))){
+  const root=resolve(opts.distDir??'dist');
   const assetNames=new Set(readdirSync(resolve(root,'assets'),{withFileTypes:true}).filter(e=>e.isFile()).map(e=>e.name));
   const mimes:Record<string,string>={js:'text/javascript; charset=utf-8',css:'text/css; charset=utf-8',webp:'image/webp',png:'image/png',svg:'image/svg+xml',woff2:'font/woff2',jpg:'image/jpeg'};
   app.get('/assets/:name',async(req,reply)=>{const name=(req.params as any).name;if(typeof name!=='string'||!assetNames.has(name))return reply.code(404).send({error:'Not found'});const ext=name.split('.').pop()||'';return reply.type(mimes[ext]||'application/octet-stream').header('Cache-Control','public, max-age=31536000, immutable').send(createReadStream(resolve(root,'assets',name)));});
   const html=(_req:any,reply:any)=>reply.type('text/html; charset=utf-8').header('Cache-Control','no-store').header('X-Robots-Tag','noindex, nofollow').send(createReadStream(resolve(root,'index.html')));
   app.get('/',html);app.get('/post/:id',html);
+  const ultimateRoot=resolve(root,'ultimate');
+  if(existsSync(resolve(ultimateRoot,'index.html'))){
+   const names=new Set(readdirSync(resolve(ultimateRoot,'assets'),{withFileTypes:true}).filter(e=>e.isFile()).map(e=>e.name));
+   app.get('/ultimate',async(_req,reply)=>reply.redirect('/ultimate/'));
+   app.get('/ultimate/',async(req,reply)=>{
+    try{userFor(req)}catch{return reply.redirect('/')}
+    return reply.type('text/html; charset=utf-8').header('Cache-Control','no-store').header('X-Robots-Tag','noindex, nofollow').send(createReadStream(resolve(ultimateRoot,'index.html')));
+   });
+   app.get('/ultimate/assets/:name',async(req,reply)=>{
+    const name=(req.params as any).name;
+    if(!names.has(name))return reply.code(404).send({error:'Not found'});
+    return reply.type(mimes[name.split('.').pop()||'']||'application/octet-stream').header('Cache-Control','public, max-age=31536000, immutable').send(createReadStream(resolve(ultimateRoot,'assets',name)));
+   });
+  }
+
   for(const [name,mime] of Object.entries({'manifest.webmanifest':'application/manifest+json','sw.js':'text/javascript','icon.svg':'image/svg+xml'}))app.get('/'+name,async(_req,reply)=>reply.type(mime).header('Cache-Control','no-cache').send(createReadStream(resolve(root,name))));
 
  }

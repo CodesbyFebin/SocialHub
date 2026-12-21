@@ -57,7 +57,7 @@ export function CodeoStudio({api,base,code,setCode,externalBusy,rendererReady,on
     {error&&<div role="alert" className="error">{error}</div>}{working&&<div className="notice" role="status">{working}…</div>}{message&&<div className="notice" role="status">{message}</div>}
     <section className="panel"><div className="row between"><h2><Code2 size={18}/>Scene program</h2><span className="muted">{selected?dirty?'Unsaved changes':'Saved revision '+selected.revision:'Unsaved project'}</span></div>
      <label>JSON scene code<textarea rows={19} spellCheck={false} className="codeo-json" value={code} onChange={e=>setCode(e.target.value)}/></label>
-     <p className="muted">Safe declarative JSON: up to eight scenes, 90 seconds total. Code is displayed literally. Animated scenes use a bounded FFmpeg zoom, not arbitrary scripts.</p>
+     <p className="muted">Safe declarative JSON: printable ASCII text, up to eight scenes, 90 seconds total. Code is displayed literally. Animated scenes use a bounded FFmpeg zoom, not arbitrary scripts.</p>
      <div className="row"><button className="primary" disabled={busy||!rendererReady||!program} onClick={onCompile}><Film size={16}/>Compile to storyboard</button>{selected&&!dirty&&<><a className="secondary" href={base+'api/codeo/projects/'+selected.id+'/program.json'}><Download size={15}/>JSON</a><a className="secondary" href={base+'api/codeo/projects/'+selected.id+'/storyboard.srt'}><Download size={15}/>Scene SRT</a></>}</div>
      {!program&&<p className="error">Fix JSON structure, scene durations, or theme values before compiling. Server validation enforces all field limits.</p>}
     </section>
