@@ -1,40 +1,128 @@
-# API summary
-Same-origin JSON, private endpoints require HttpOnly session cookie. All mutations require Origin equal PUBLIC_ORIGIN and X-SocialHub-Request: 1. Errors return error string; 401 sign-in required, 403 origin/permissions, 409 state conflict, 429 rate limit, 502 provider failure.
+# SocialHub API
 
-| Method | Path | Input / result |
+Two surfaces exist:
+
+| Surface | Prefix | Auth | Use it for |
+|---|---|---|---|
+| **v1 (current)** | `/api/v1` | Session cookie **or** `Authorization: Bearer shk_…` | Automation, SDKs, integrations |
+| Legacy | `/api` | Session cookie + `Origin` header | The existing web UI only |
+
+The machine-readable contract is always `GET /api/v1/openapi.json` (OpenAPI 3.1).
+A human page is served at `GET /api/v1/docs`.
+
+## Authentication
+
+**API key** (recommended for anything automated):
+
+```bash
+curl -H "Authorization: Bearer shk_ab12cd34_…" https://social.example.com/api/v1/me
+```
+
+Keys are created in the web UI (Automation → API keys) or via
+`POST /api/v1/keys` from a session. The plaintext is shown once; only a SHA-256 hash is
+stored. Scopes:
+
+```
+posts:read  posts:write  publish  connections:read  connections:write
+media:write  webhooks:manage  keys:manage  analytics:read
+```
+
+A request without the required scope returns `403 insufficient_scope`.
+
+**Session cookie** — used by the browser. Cookie-authenticated writes must also send
+`Origin` and `X-SocialHub-Request: 1`; bearer requests skip that check so
+server-to-server clients work.
+
+## Errors
+
+```json
+{"error": {"code": "unpublishable", "message": "Some platforms cannot accept this post",
+           "details": [{"platform": "Twitter", "field": "caption", "message": "Maximum 280 characters"}],
+           "request_id": "req-…"}}
+```
+
+| Status | Meaning |
+|---|---|
+| 400 / 422 | Invalid request, or per-platform validation failed (`details`) |
+| 401 | No/invalid credentials |
+| 403 | Missing scope, or a state/ownership check failed |
+| 404 | Not found, or not yours |
+| 409 | Conflict — idempotency reuse, already published, unconfirmed delivery |
+| 429 | Rate limited (`Retry-After` on provider limits) |
+| 502 / 503 | Provider or configuration problem; `code` says which |
+
+## Endpoints
+
+### Posts
+
+| Method | Path | Purpose |
 |---|---|---|
-| GET | /api/health | version, database health |
-| GET | /api/config | registration / OAuth availability |
-| POST | /api/auth/register | name, email, password |
-| POST | /api/auth/login | email, password |
-| POST | /api/auth/logout | revoke session |
-| GET | /api/auth/me | own user |
-| GET/PUT | /api/state | revision, state (shared/schema.ts) |
-| GET | /api/connections | provider capability metadata and verified connection metadata |
-| POST | /api/connections/:provider/token | authorized access or bot token, never returned |
-| POST | /api/connections/:provider/check | provider identity recheck |
-| PATCH | /api/connections/:provider | paused boolean |
-| DELETE | /api/connections/:provider | remove local credential |
-| POST | /api/connections/Telegram/send | chatId, text, confirm:true; returned provider message ID |
-| POST | /api/oauth/google/start | purpose: login or youtube; redirect URL |
-| GET | /api/oauth/google/callback | provider code/state (server exchange) |
-| POST | /api/media | mime, base64 data |
-| GET | /api/media/:id | authenticated bytes; range support |
-| GET | /api/pipeline | own review, scheduled jobs, receipts and pause state |
-| POST | /api/pipeline | draftId; snapshot a saved private draft for review |
-| POST | /api/pipeline/:id/approve | mode manual or telegram, dueAt epoch milliseconds, confirm:true; numeric chatId for Telegram |
-| POST | /api/pipeline/:id/cancel | cancel own undispatched/blocked item |
-| PATCH | /api/pipeline/control | paused boolean; pause or resume own queue |
-| GET | /api/events | recent own audit events |
-| GET | /api/export | own data without secrets |
-| DELETE | /api/account | confirm: DELETE MY ACCOUNT |
+| POST | `/posts` | Create draft / scheduled / immediate post (`Idempotency-Key` supported) |
+| GET | `/posts?status=&limit=&cursor=` | List, newest first |
+| GET | `/posts/{id}` | Post with every platform delivery |
+| PATCH | `/posts/{id}` | Edit a draft |
+| POST | `/posts/{id}/schedule` | `{"scheduledAt": <epoch ms>}` |
+| POST | `/posts/{id}/publish` | Publish now (`{"waitForResult": true}` by default) |
+| DELETE | `/posts/{id}` | Cancel |
 
-See official documentation:
-- https://developers.google.com/identity/protocols/oauth2/web-server
-- https://developers.google.com/youtube/data/reference/rest/v3/channels/list
-- https://developers.facebook.com/docs/instagram/platform/instagram-api/changelog/
-- https://developers.facebook.com/docs/graph-api/overview/
-- https://docs.x.com/x-api/users/get-my-user
-- https://core.telegram.org/bots/api
+```bash
+curl -X POST https://social.example.com/api/v1/posts \
+  -H "Authorization: Bearer $KEY" -H "Idempotency-Key: launch-2026-12" \
+  -H 'content-type: application/json' \
+  -d '{"caption":"Shipping the pipeline today","platforms":["Twitter","LinkedIn","Telegram"],
+       "targets":{"Telegram":{"chatId":"-1001234567890"}}}'
+```
 
-X OAuth: POST /api/oauth/x/start (authenticated; returns authorize URL), GET /api/oauth/x/callback (single-use state, PKCE, session-bound). Requires configured X web app credentials. See https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code and https://docs.x.com/fundamentals/authentication/oauth-2-0/user-access-token.
+### Deliveries
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/jobs?status=queued,failed` | Inspect the queue |
+| POST | `/jobs/{id}/retry` | Retry; `{"force":true}` required for `unknown` |
+| POST | `/jobs/{id}/cancel` | Cancel before it starts |
+
+### Connections
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/providers` | Adapters, config state, scopes, limits, target fields |
+| GET | `/connections` | Connected accounts |
+| POST | `/connections/{platform}/oauth/start` | Returns the provider consent URL (session only) |
+| POST | `/connections/{platform}/token` | Import a token and verify its identity |
+| POST | `/connections/{platform}/verify` | Re-check identity, refresh if needed |
+| PATCH | `/connections/{platform}` | `{"paused": true}` |
+| DELETE | `/connections/{platform}` | Disconnect and block queued deliveries |
+
+Platforms: `Instagram, YouTube, Facebook, Twitter, Telegram, TikTok, LinkedIn, Pinterest, Threads, Reddit, WhatsApp, Discord`.
+
+### Media
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/media` | `{"mime":"image/png","data":"<base64>"}` → `{id,url}` |
+| GET | `/media/{id}` | Authenticated download |
+| GET | `/media/public/{token}` | HMAC-signed, 15-minute link for URL-pull platforms |
+
+### Webhooks, keys, analytics
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET/POST | `/webhooks` | List / create (`secret` returned once) |
+| PATCH/DELETE | `/webhooks/{id}` | Update / remove |
+| POST | `/webhooks/{id}/test` | Send a signed test event |
+| GET | `/webhooks/{id}/deliveries` | Delivery log |
+| GET/POST | `/keys` | List / create API keys |
+| DELETE | `/keys/{id}` | Revoke |
+| GET | `/analytics/overview` | Counts, success rate, latency percentiles |
+| GET | `/events` | Audit log |
+| POST | `/internal/tick` | Run one worker pass (`X-SocialHub-Tick` token) |
+
+## Pagination
+
+`GET /posts` returns `{"posts": [...], "next_cursor": "<created_at>" | null}`.
+Pass `cursor` back to page. Page size is capped at 100.
+
+## Rate limits
+
+The server applies a global per-IP limit plus a per-platform delivery bucket
+(`SOCIALHUB_RATE_*`). Provider `429`s are retried with backoff and `Retry-After`.

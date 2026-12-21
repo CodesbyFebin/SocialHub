@@ -12,3 +12,31 @@ Actual local results for the release:
 For reproducibility: npm ci, npm run build, npm test, npx playwright install --with-deps chromium, npm run test:browser, npm audit --audit-level=high.
 
 The standard Playwright browser download was blocked in the current environment; a temporary Chromium binary obtained through a local test-only dependency was used for browser execution. The alternative binary is not part of the package or production dependencies.
+
+
+## v5 wired-automation verification (21 December 2026)
+
+Environment: Node 22.20.0 (sandbox-provided), Python 3.12.16, Linux x86_64.
+
+- `npx tsc --noEmit` — clean across `src`, `server`, `shared`, `tests`.
+- `npm test` — **36/36** backend tests: the 12 pre-existing tests unchanged plus 24 new
+  ones (`tests/providers.test.ts`, `tests/pipeline-v5.test.ts`).
+- `npm run build` — Vite production bundle built (488 kB JS, 31 kB CSS).
+- `packages/sdk-ts`: `npm test` — 7/7.
+- `packages/sdk-python`: `python3 -m unittest discover -s tests` — 7/7.
+- Provider contract tests drive the **real adapter code** against a local HTTP server
+  that asserts method, path, auth header and body for all 12 platforms, plus error
+  classification (429 + `Retry-After`, 401) and token refresh.
+- Queue tests cover: single-publish guarantee, 429 backoff then success, timeout →
+  `unknown` and no auto-retry, non-retryable rejection → `failed`, stale lease recovery,
+  per-platform rate deferral, idempotency-key replay, scope enforcement, signed webhook
+  delivery with receiver-side verification.
+- `npx playwright test` (chromium): **4/4** — the two pre-existing workspace journeys
+  (desktop 1440×900, mobile 390×844) plus a new landing spec asserting the brand,
+  pipeline rail, five product tiles, 22 language entries and the sign-in/register swap.
+- Landing rendered and inspected at 1440×900 and 390×844: no page errors, no layout
+  overflow, no horizontal scroll.
+- **Not verified:** any live call to X, LinkedIn, Meta, Google, TikTok, Pinterest,
+  Reddit, Discord, WhatsApp or Telegram. No provider credentials exist in this
+  environment, and no app-review status was checked. Playwright coverage of the new
+  Automation panel is not included.

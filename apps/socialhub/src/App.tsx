@@ -5,13 +5,14 @@ import {api,mediaSrc,uploadMedia,useWorkspaceSave} from './client';
 import type {Account,Snapshot,ConnectionInfo} from './client';
 import {ConnectionsPanel} from './Connections';
 import {PipelinePanel} from './Pipeline';
+import {AutomationPanel} from './Automation';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Home, Compass, MessageCircle, Bell, Search, Plus, Heart, Bookmark, Share2, Repeat2,
   Play, Pause, Volume2, VolumeX, X, ChevronLeft, ChevronRight, MoreHorizontal, Send,
   Smile, Link2, EyeOff, Flag, Trash2, Edit3, Check, Users, Radio, BadgeCheck, Clapperboard,
   Image as ImageIcon, Type, RotateCcw, Forward, AtSign, Settings, LogOut,
-  Mail, Lock, Loader2, CheckCircle2, XCircle, RefreshCw, CalendarDays,
+  Mail, Lock, Loader2, CheckCircle2, XCircle, RefreshCw, CalendarDays, Zap,
 } from 'lucide-react';
 import parisImg from './assets/1ccb586917c3af4a-image_9f4031d53d9d.webp';
 import phoneImg from './assets/6114c362f134dcc5-image_c930bf7d4c76.webp';
@@ -67,7 +68,7 @@ function PlatformBadge({ platform }: { platform: Platform }) {
   return <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full text-white" style={{ background: s.grad }}>{s.short} {platform === 'Twitter' ? 'X' : platform}</span>;
 }
 
-type View = 'home' | 'explore' | 'messages' | 'profile' | 'pipeline';
+type View = 'home' | 'explore' | 'messages' | 'profile' | 'pipeline' | 'automation';
 
 export default function App({initial,account,connections,onConnections,onSignOut,onSample,demo=false}:{initial:Snapshot;account:Account;connections:ConnectionInfo[];onConnections:(items:ConnectionInfo[])=>void;onSignOut:()=>void;onSample:()=>void;demo?:boolean}) {
   const {persist,setPersist,status,error,retry,exportLocal}=useWorkspaceSave(initial,demo);
@@ -196,12 +197,13 @@ export default function App({initial,account,connections,onConnections,onSignOut
     { id: 'explore', label: 'Explore', icon: <Compass size={22} /> },
     { id: 'messages', label: 'Messages', icon: <MessageCircle size={22} />, badge: totalUnread },
     { id: 'profile', label: 'Profile', icon: <Avatar name={persist.profile.name} size={24} /> },
+    { id: 'automation', label: 'Automation', icon: <Zap size={22} /> },
   ];
 
   return (
     <div data-safe-area-inset-root className="min-h-screen overflow-x-clip" style={{ boxSizing: 'border-box', paddingTop: 'var(--safe-area-inset-top)', background: 'var(--bg)' }}>
       <div className="max-w-[1280px] mx-auto px-4 py-2 flex gap-3 items-center justify-between text-xs text-zinc-400" role="status">
-      <div className="flex flex-wrap gap-2"><a className="text-pink-300" href="/ultimate/">Ultimate 3.0</a><a className="text-pink-300" href="/factory/">Content Factory</a><a className="text-pink-300" href="/factory/#codeo">CODEO Studio</a><button className="text-pink-300 flex items-center gap-1" onClick={()=>setView('pipeline')}><CalendarDays size={14}/> Pipeline</button></div><span>{demo?'SAMPLE PREVIEW · synthetic content, no persistence':'PRIVATE WORKSPACE · local drafts and approved delivery'} · {status}</span>
+      <div className="flex flex-wrap gap-2"><a className="text-pink-300" href="/ultimate/">Ultimate 3.0</a><a className="text-pink-300" href="/factory/">Content Factory</a><a className="text-pink-300" href="/factory/#codeo">CODEO Studio</a><button className="text-pink-300 flex items-center gap-1" onClick={()=>setView('pipeline')}><CalendarDays size={14}/> Pipeline</button><button className="text-pink-300 flex items-center gap-1" onClick={()=>setView('automation')}><Zap size={14}/> Automation</button></div><span>{demo?'SAMPLE PREVIEW · synthetic content, no persistence':'PRIVATE WORKSPACE · local drafts and approved delivery'} · {status}</span>
       <button className="text-pink-300" onClick={leave}>{demo?'Exit sample':'Sign out'}</button>
     </div>
     {error&&<div className="p-3 text-sm bg-red-950 text-red-200" role="alert">{error} <button className="underline" onClick={retry}>Retry</button> · <button className="underline" onClick={exportLocal}>Export unsaved</button> · <button onClick={()=>location.reload()} className="underline">Reload</button></div>}
@@ -282,6 +284,7 @@ export default function App({initial,account,connections,onConnections,onSignOut
         {/* Main column */}
         <main className="flex-1 min-w-0 max-w-[640px] mx-auto w-full px-3 sm:px-4 pb-28 lg:pb-10">
           {view === 'pipeline' && <PipelinePanel demo={demo} connections={connections} drafts={persist.userPosts} saveStatus={status}/> }
+          {view === 'automation' && <AutomationPanel demo={demo} drafts={persist.userPosts} onToast={(msg:string)=>showToast(msg)} />}
           {view === 'home' && (
             <HomeView {...{ query, searchPeople, searchTags, contentChip, setContentChip, platformTab, setPlatformTab, feedPosts, stories, persist, goSearch,
               hasGmail, connectedCount, activeEmail: activeAccount?.email, isAvail, PEOPLE, TRENDING, GROUPS, CHANNELS, demo,

@@ -6,6 +6,16 @@
 
 SocialHub's north star is a consent-first content production and distribution pipeline: generate → edit → render → approve → schedule → publish → monitor. A single public origin connects the social workspace and AI Shorts & Video Factory using the same SocialHub session and immutable account ID. No automatic account matching or simulated provider success.
 
+## SocialHub 5.0 — wired automation (publish · schedule · API · SDK)
+
+<img width="1280" alt="SocialHub 5.0 landing page" src="apps/socialhub/docs/assets/landing-5.0.webp" />
+
+`apps/socialhub` now publishes for real: 12 platform adapters, a durable retrying queue,
+a versioned `/api/v1` with scoped API keys and OpenAPI 3.1, signed webhooks, and two
+SDKs (`packages/sdk-ts`, `packages/sdk-python`). Start with
+[the audit](apps/socialhub/docs/AUDIT.md), then [the workflow](apps/socialhub/docs/WORKFLOW.md),
+[the API](apps/socialhub/docs/API.md) and [the SDKs](apps/socialhub/docs/SDK.md).
+
 ## SocialHub Ultimate 3.0 — Version 4 merge
 <img width="1280" height="640" alt="socialhub-social-preview" src="https://github.com/user-attachments/assets/4b744f31-53e1-474d-9bd4-c12e1f2bd133" />
 

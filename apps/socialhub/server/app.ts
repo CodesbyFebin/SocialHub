@@ -12,6 +12,17 @@ import {attachPipeline} from './pipeline.ts';
 import {digest,randomToken,passwordHash,verifyPassword,vault} from './security.ts';
 import {connectorService,providerMeta,ProviderError} from './connectors.ts';
 import type {Token,Identity} from './connectors.ts';
+import {EventBus} from './events.ts';
+import {ConnectionService} from './connections.ts';
+import {providerContext} from './providers/index.ts';
+import {OAuthEngine} from './oauth2.ts';
+import {PublishQueue} from './queue.ts';
+import {WebhookService} from './webhooks.ts';
+import {ApiKeyService} from './apikeys.ts';
+import {MediaService,validMedia as validateMediaBytes} from './media.ts';
+import {attachV1} from './v1.ts';
+import {buildOpenApi} from './openapi.ts';
+import {startWorker,type WorkerHandle} from './worker.ts';
 import {persistSchema,initialState,credentials,registerSchema,platforms} from '../shared/schema.ts';
 import type {Platform} from '../shared/schema.ts';
 type User={id:string;email:string;name:string;password_hash:string|null;google_sub:string|null};
@@ -27,14 +38,15 @@ function keyFor(env:NodeJS.ProcessEnv,dbPath:string){
  if(!existsSync(path))writeFileSync(path,randomBytes(32),{mode:0o600,flag:'wx'});
  return readFileSync(path);
 }
-export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?:Buffer;fetcher?:typeof fetch;serveStatic?:boolean;distDir?:string;pipelineIntervalMs?:number}={}){
+export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?:Buffer;fetcher?:typeof fetch;serveStatic?:boolean;distDir?:string;pipelineIntervalMs?:number;worker?:boolean;workerIntervalMs?:number;providerEndpoints?:Record<string,string>;backoffBaseMs?:number}={}){
  const env=opts.env??process.env;
  const dbPath=opts.dbPath??env.DATABASE_PATH??resolve('data/socialhub.sqlite');
  const origin=new URL(env.PUBLIC_ORIGIN??'http://localhost:3000').origin;
  const production=env.NODE_ENV==='production';
  if(production&&(!env.PUBLIC_ORIGIN||!origin.startsWith('https://')))throw new Error('HTTPS PUBLIC_ORIGIN required in production');
  const db=openDb(dbPath);if(dbPath!==':memory:')chmodSync(dbPath,0o600);
- const cryptoVault=vault(opts.key??keyFor(env,dbPath));
+ const vaultKey=opts.key??keyFor(env,dbPath);
+ const cryptoVault=vault(vaultKey);
  const connector=connectorService(env,opts.fetcher);
  const app=Fastify({logger:false,bodyLimit:1_250_000,trustProxy:env.TRUST_PROXY==='1'?(_address:string,hop:number)=>hop===0:false});
  await app.register(cookie);
@@ -75,7 +87,8 @@ export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?
  app.addHook('onRequest',async(req,reply)=>{
   if(req.url.startsWith('/api/')){
    reply.header('Cache-Control','no-store').header('X-Robots-Tag','noindex, nofollow');
-   if(!['GET','HEAD','OPTIONS'].includes(req.method)){
+   const bearerRequest=typeof req.headers.authorization==='string'&&req.headers.authorization.toLowerCase().startsWith('bearer ');
+   if(!['GET','HEAD','OPTIONS'].includes(req.method)&&!bearerRequest){
     const allowed=new Set([origin,...(!production?['http://127.0.0.1:5173','http://localhost:5173','http://127.0.0.1:3000']:[])]);
     if(req.headers['x-socialhub-request']!=='1'||!req.headers.origin||!allowed.has(req.headers.origin))return reply.code(403).send({error:'Origin or request verification failed'});
    }
@@ -86,7 +99,7 @@ export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?
   reply.code(code).send({error:code===500?'Unexpected server error':err instanceof ProviderError?err.message:code===429?'Rate limit reached':err.message?.slice(0,200)||'Request failed'});
  });
  attachUltimate(app,db,req=>userFor(req).id);
- app.get('/api/health',async()=>({ok:true,version:'3.0.0',database:db.prepare('SELECT 1 AS ok').get()?.ok===1}));
+ app.get('/api/health',async()=>({ok:true,version:'5.0.0',database:db.prepare('SELECT 1 AS ok').get()?.ok===1}));
  app.get('/api/config',async()=>({googleOAuth:connector.oauthReady(),registrationOpen:env.REGISTRATION_OPEN!=='false',registrationInviteRequired:Boolean(env.SOCIALHUB_REGISTRATION_KEY)}));
  app.post('/api/auth/register',{config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async(req,reply)=>{
   if(env.REGISTRATION_OPEN==='false')return reply.code(403).send({error:'Registration closed'});
@@ -99,6 +112,39 @@ export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?
   return reply.code(201).send(createdSession(reply,user));
  });
  const pipeline=attachPipeline(app,db,{userId:req=>userFor(req).id,decrypt:(encrypted,owner)=>cryptoVault.decrypt<Token>(encrypted,owner),send:connector.sendTelegram,enabled:env.TELEGRAM_SCHEDULER_ENABLED==='true',intervalMs:opts.pipelineIntervalMs});
+ // ---- v5 service graph: providers -> connections -> queue -> webhooks -> API
+ const providerCtx=providerContext({env,fetch:opts.fetcher,endpoints:opts.providerEndpoints});
+ const domainEvents=new EventBus(db);
+ const connectionStore=new ConnectionService(db,cryptoVault,providerCtx);
+ const mediaStore=new MediaService(db,vaultKey,origin);
+ const webhookStore=new WebhookService({db,vault:cryptoVault,events:domainEvents,fetch:opts.fetcher,env});
+ const keyStore=new ApiKeyService(db);
+ const oauthEngine=new OAuthEngine({db,env,origin,ctx:providerCtx,connections:connectionStore,events:domainEvents,production});
+ const publishQueue=new PublishQueue({
+  db,connections:connectionStore,events:domainEvents,ctx:providerCtx,
+  loadMedia:(userId,mediaId)=>mediaStore.load(userId,mediaId),
+  publicMediaUrl:(userId,mediaId)=>mediaStore.publicUrl(userId,mediaId),
+  backoffBaseMs:opts.backoffBaseMs,
+  ratePerMinute:{Twitter:Number(env.SOCIALHUB_RATE_TWITTER||15),LinkedIn:Number(env.SOCIALHUB_RATE_LINKEDIN||15),Instagram:Number(env.SOCIALHUB_RATE_INSTAGRAM||10),TikTok:Number(env.SOCIALHUB_RATE_TIKTOK||10)}
+ });
+ let scheduler:WorkerHandle|undefined;
+ await attachV1(app,{
+  db,env,origin,production,connections:connectionStore,oauth:oauthEngine,queue:publishQueue,
+  webhooks:webhookStore,keys:keyStore,events:domainEvents,media:mediaStore,ctx:providerCtx,
+  sessionUser:req=>{try{return userFor(req)}catch{return null}},
+  sessionToken:req=>{const raw=(req as any).cookies?.[SESSION];return typeof raw==='string'?raw:undefined},
+  runTick:async()=>{if(scheduler)await scheduler.tick();else await publishQueue.tick({limit:10,concurrency:2})}
+ });
+ app.get('/api/v1/openapi.json',async(_req,reply)=>reply.header('Cache-Control','public, max-age=300').send(buildOpenApi(origin)));
+ app.get('/api/v1/docs',async(_req,reply)=>reply.type('text/html; charset=utf-8').header('Cache-Control','no-store').send(apiDocsPage(origin)));
+ scheduler=startWorker({
+  queue:publishQueue,webhooks:webhookStore,
+  intervalMs:opts.workerIntervalMs??Number(env.SOCIALHUB_WORKER_INTERVAL_MS||5000),
+  enabled:opts.worker??env.SOCIALHUB_WORKER_ENABLED!=='false',
+  onError:error=>{if(env.NODE_ENV!=='test')console.error('[worker]',error instanceof Error?error.message:error)}
+ });
+ app.addHook('preClose',async()=>{await scheduler?.stop()});
+
  const dummy=await passwordHash(randomToken());
  app.post('/api/auth/login',{config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async(req,reply)=>{
   const {email,password}=safeParse(credentials,req.body);
@@ -256,12 +302,14 @@ export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?
   for(const [name,mime] of Object.entries({'manifest.webmanifest':'application/manifest+json','sw.js':'text/javascript','icon.svg':'image/svg+xml'}))app.get('/'+name,async(_req,reply)=>reply.type(mime).header('Cache-Control','no-cache').send(createReadStream(resolve(root,name))));
 
  }
+ Object.assign(app,{services:{connections:connectionStore,queue:publishQueue,webhooks:webhookStore,keys:keyStore,events:domainEvents,media:mediaStore,oauth:oauthEngine,worker:()=>scheduler}});
  return app;
 }
-export function validMedia(mime:string,b:Buffer){
- if(mime==='image/jpeg')return b[0]===255&&b[1]===216&&b[2]===255;
- if(mime==='image/png')return b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
- if(mime==='image/webp')return b.toString('ascii',0,4)==='RIFF'&&b.toString('ascii',8,12)==='WEBP';
- if(mime==='video/mp4')return b.toString('ascii',4,8)==='ftyp';
- return mime==='video/webm'&&b.subarray(0,4).equals(Buffer.from([26,69,223,163]));
+export const validMedia=validateMediaBytes;
+
+/** Minimal, dependency-free API reference page (CSP-safe: no CDN). */
+function apiDocsPage(origin:string){
+ const spec=buildOpenApi(origin) as any;
+ const rows=Object.entries(spec.paths).flatMap(([path,methods])=>Object.entries(methods as Record<string,any>).map(([method,op]:[string,any])=>`<tr><td><code>${method.toUpperCase()}</code></td><td><code>${path}</code></td><td>${op.summary??''}</td></tr>`)).join('');
+ return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SocialHub API v1</title><style>body{font:15px/1.6 system-ui,sans-serif;margin:0;padding:32px;background:#0b0b0f;color:#e7e7ea}h1{font-size:26px;margin:0 0 4px}p{color:#a1a1aa}table{border-collapse:collapse;width:100%;margin-top:24px}td,th{border-bottom:1px solid #27272a;padding:8px;text-align:left;vertical-align:top}code{background:#18181b;padding:2px 6px;border-radius:6px;font-size:13px}th{color:#a1a1aa;font-weight:600}</style></head><body><h1>SocialHub API v1</h1><p>OpenAPI 3.1 document: <a href="/api/v1/openapi.json" style="color:#f9a8d4">/api/v1/openapi.json</a> · Auth: session cookie or <code>Authorization: Bearer shk_…</code></p><table><thead><tr><th>Method</th><th>Path</th><th>Purpose</th></tr></thead><tbody>${rows}</tbody></table></body></html>`;
 }

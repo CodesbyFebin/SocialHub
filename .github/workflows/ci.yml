@@ -28,6 +28,24 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
       - run: npm audit --audit-level=high
+  sdks:
+    # SDKs are dependency-free; they exercise the API contract over real HTTP.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: TypeScript SDK
+        working-directory: apps/socialhub/packages/sdk-ts
+        run: npm test
+      - name: Python SDK
+        working-directory: apps/socialhub/packages/sdk-python
+        run: python3 -m unittest discover -s tests -v
+
   combined:
     runs-on: ubuntu-24.04
     steps:

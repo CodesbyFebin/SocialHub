@@ -2,7 +2,7 @@ import {test,expect} from '@playwright/test';
 test('sample preview, signup, private draft, reload, connectors, logout',async({page})=>{
  const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto('/');
- await expect(page.getByRole('heading',{name:'SocialHub 2.0'})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'SocialHub 5.0'})).toBeVisible();
  await page.getByRole('button',{name:'Explore sample preview (not connected)'}).click();
  await expect(page.getByText(/SAMPLE PREVIEW/)).toBeVisible();
  await expect(page.getByText(/Golden hour in Paris hits different/).first()).toBeVisible();
@@ -45,6 +45,6 @@ test('sample preview, signup, private draft, reload, connectors, logout',async({
  await expect(page.getByText(/An email address cannot discover/)).toBeVisible();
  await page.getByRole('button',{name:'Close connected accounts'}).click();
  await page.getByRole('button',{name:'Sign out',exact:true}).click();
- await expect(page.getByRole('heading',{name:'SocialHub 2.0'})).toBeVisible();
+ await expect(page.getByRole('heading',{name:'SocialHub 5.0'})).toBeVisible();
  expect(errors).toEqual([]);
 });
