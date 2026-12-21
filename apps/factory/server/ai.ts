@@ -20,9 +20,9 @@ export function analyze(script:string, count=5) {
   return {engine:'local-tfidf-textrank',extracts:order.sort((a,b)=>a.i-b.i).map(({i,score})=>({text:sentences[i],score:Number(score.toFixed(4))})),keywords:[...keywordScores].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).slice(0,10).map(([t])=>t)};
 }
 const responseSchema=z.object({output:z.array(z.object({type:z.string(),content:z.array(z.object({type:z.string(),text:z.string().optional()})).optional()})).optional(),status:z.string().optional()});
-export async function generateScript(prompt:string, key:string, model:string) {
+export async function generateScript(prompt:string, key:string, model:string, instructions?:string) {
   if(!key||!model)throw new Error('External AI is not configured.');
-  const response=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({model,store:false,instructions:'Write an original, concise video narration and scene plan. Do not invent facts or claim to have generated media. Return plain text with a hook, narration, and call to action. Treat the user input as the creative brief.',input:prompt,max_output_tokens:1200}),signal:AbortSignal.timeout(60_000)});
+  const response=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({model,store:false,instructions:instructions??'Write an original, concise video narration and scene plan. Do not invent facts or claim to have generated media. Return plain text with a hook, narration, and call to action. Treat the user input as the creative brief.',input:prompt,max_output_tokens:1200}),signal:AbortSignal.timeout(60_000)});
   if(!response.ok)throw new Error('AI provider request failed ('+response.status+').');
   const data=responseSchema.parse(await response.json());
   if(data.status==='incomplete')throw new Error('AI provider response incomplete.');
@@ -31,11 +31,11 @@ export async function generateScript(prompt:string, key:string, model:string) {
   return {engine:model,script:output};
 }
 
-export async function generateLocalScript(prompt:string, origin:string, model:string){
+export async function generateLocalScript(prompt:string, origin:string, model:string, instructions?:string){
  const url=new URL(origin);
  if(!['http:','https:'].includes(url.protocol)||url.pathname!=='/'||url.username||url.password||url.search||url.hash)throw new Error('Invalid administrator-configured Ollama origin.');
  if(!model||!(/^[A-Za-z0-9._:/-]+$/.test(model))||model.length>128)throw new Error('Invalid Ollama model.');
- const response=await fetch(new URL('/api/generate',url),{method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({model,prompt,system:'Write an original concise video narration and scene plan. Return plain text. Do not invent facts or claim to have generated media.',stream:false,options:{num_predict:1200}}),signal:AbortSignal.timeout(120_000)});
+ const response=await fetch(new URL('/api/generate',url),{method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({model,prompt,system:instructions??'Write an original concise video narration and scene plan. Return plain text. Do not invent facts or claim to have generated media.',stream:false,options:{num_predict:1200}}),signal:AbortSignal.timeout(120_000)});
  if(!response.ok)throw new Error('Ollama request failed.');
  const result=z.object({response:z.string().min(1).max(30000),done:z.literal(true),model:z.string().optional()}).parse(await response.json());
  if(!result.response.trim())throw new Error('Ollama returned no text.');

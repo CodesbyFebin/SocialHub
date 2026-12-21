@@ -1,8 +1,9 @@
 import http from 'node:http';
-import {readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, realpathSync} from 'node:fs';
+import {readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, realpathSync, rmSync} from 'node:fs';
 import {join,resolve,dirname} from 'node:path';
 import {homedir} from 'node:os';
 import {fileURLToPath} from 'node:url';
+import {DatabaseSync} from 'node:sqlite';
 import {randomBytes} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {spawnSync} from 'node:child_process';
@@ -30,7 +31,16 @@ for(const [key,system,pkg] of mediaBins){if(process.env[key])continue;if(availab
 process.env.CODEO_FONT_DIR=join(root,'fonts');
 const {createApp:createSocial}=await import('./apps/socialhub/server/app.ts');
 const {createApp:createFactory}=await import('./apps/factory/server/app.ts');
-const social=await createSocial({env,dbPath:join(data,'socialhub.sqlite'),key,distDir:join(root,'apps/socialhub/dist')});
+const dbPath=join(data,'socialhub.sqlite');
+function prepareDeletion(uid){
+ const db=new DatabaseSync(dbPath,{readOnly:true});
+ try{
+  if(db.prepare("SELECT id FROM factory_jobs WHERE user_id=? AND status IN ('queued','running')").get(uid)||db.prepare("SELECT id FROM factory_publish_attempts WHERE user_id=? AND status='submitting'").get(uid))throw Object.assign(Error('Wait for active rendering or upload before deleting the account.'),{statusCode:409});
+  const jobs=db.prepare('SELECT id FROM factory_jobs WHERE user_id=?').all(uid),assets=db.prepare('SELECT id FROM factory_assets WHERE user_id=?').all(uid);
+  return ()=>{for(const [kind,rows] of [['jobs',jobs],['assets',assets]])for(const row of rows)if(/^[0-9a-f-]{36}$/i.test(String(row.id)))try{rmSync(join(data,'factory',kind,String(row.id)),{recursive:true,force:true})}catch{console.error('Account media cleanup requires operator attention.')}};
+ }finally{db.close();}
+}
+const social=await createSocial({env,dbPath,key,distDir:join(root,'apps/socialhub/dist'),beforeAccountDelete:prepareDeletion});
 await social.ready();
 // Internal requests use the real SocialHub route handlers, no loopback port or mock API.
 const internal=async(url,init={})=>{
@@ -39,7 +49,7 @@ const internal=async(url,init={})=>{
  const result=await social.inject({method,url:u.pathname,headers:Object.fromEntries(new Headers(init.headers)),payload:init.body});
  return new Response(result.body,{status:result.statusCode,headers:{'content-type':String(result.headers['content-type']??'application/json')}});
 };
-const factory=await createFactory({dataDir:join(data,'factory'),origin,production,distDir:join(root,'apps/factory/dist'),socialhubOrigin:'http://socialhub.internal',socialRequest:internal,openaiKey:process.env.OPENAI_API_KEY,openaiModel:process.env.OPENAI_MODEL,ollamaOrigin:process.env.OLLAMA_ORIGIN,ollamaModel:process.env.OLLAMA_MODEL,maxStorage:Number(process.env.MAX_STORAGE_BYTES??536870912)});
+const factory=await createFactory({dataDir:join(data,'factory'),unifiedDbPath:join(data,'socialhub.sqlite'),sarvamKey:process.env.SARVAM_API_KEY,automationOwnerId:process.env.AUTOMATION_OWNER_ID,uploadPostKey:process.env.UPLOAD_POST_API_KEY,uploadPostProfile:process.env.UPLOAD_POST_PROFILE,origin,production,distDir:join(root,'apps/factory/dist'),socialhubOrigin:'http://socialhub.internal',socialRequest:internal,openaiKey:process.env.OPENAI_API_KEY,openaiModel:process.env.OPENAI_MODEL,ollamaOrigin:process.env.OLLAMA_ORIGIN,ollamaModel:process.env.OLLAMA_MODEL,maxStorage:Number(process.env.MAX_STORAGE_BYTES??536870912)});
 await factory.ready();
 const server=http.createServer((req,res)=>{
  if(req.url==='/factory'){res.writeHead(308,{Location:'/factory/'});res.end();return;}
@@ -47,7 +57,7 @@ const server=http.createServer((req,res)=>{
  else social.server.emit('request',req,res);
 });
 const port=Number(process.env.PORT??3000);
-server.listen(port,'0.0.0.0',()=>console.log('SocialHub Ultimate 3.0 shared hosting ready on port '+port));
+server.listen(port,'0.0.0.0',()=>console.log('SocialHub Ultimate 4.0 shared hosting ready on port '+port));
 let ending=false;
 const stop=async()=>{if(ending)return;ending=true;server.close();await factory.close();await social.close();};
 for(const sig of ['SIGTERM','SIGINT'])process.once(sig,()=>{void stop().then(()=>process.exit(0));});
