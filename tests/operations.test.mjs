@@ -1,0 +1,88 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {createApp} from '../apps/socialhub/server/app.ts';
+import {parseEditorialCsv,rankTranscript,metricTotals,validateOps,operationsPlatforms} from '../apps/socialhub/shared/operations.ts';
+const brand={id:'brand-private',name:'Actual brand',voice:'Friendly',language:'Malayalam',audience:'Creators',pillars:'Technology',color:'#22d3ee',cadence:'Daily',channels:['Instagram','YouTube','Bluesky']};
+const draft={id:'draft-private',brandId:brand.id,title:'Real draft',caption:'Owner-written content',platform:'YouTube',status:'draft',date:'2027-01-01',time:'19:00',pillar:'Tech',language:'Malayalam',cta:'',alt:'',firstComment:'',link:'',owner:'',campaign:'',notes:'',characterId:'',source:'user'};
+const character={id:'character-private',brandId:brand.id,name:'Appu',personality:'Curious',wardrobe:'Blue scarf',voice:'Malayalam narration',catchphrase:'Hello',relationships:'Friends',continuity:'Blue scarf',channel:'YouTube',language:'Malayalam',color:'#a78bfa'};
+const inbox={id:'inbox-private',brandId:brand.id,platform:'Instagram',author:'User input',text:'What is the price?',sourceUrl:'',receivedAt:'2026-12-21',priority:'normal',assignee:'',status:'open',reply:'',source:'user-import'};
+const metrics={id:'metric-private',brandId:brand.id,platform:'YouTube',title:'Video',date:'2026-12-21',postUrl:'',views:200,watchHours:10,retention:50,shares:7,saves:1,comments:2,followers:3,clicks:5,revenue:10,currency:'INR',source:'user-import'};
+const req=(id,proposal)=>({id,brandId:brand.id,proposal,status:'pending',createdAt:new Date().toISOString()});
+test('strict archive data boundary and transparent calculations',()=>{
+ assert.equal(operationsPlatforms.length,16);
+ assert.throws(()=>validateOps('ops_brands',{...brand,apiKey:'secret'}));
+ assert.throws(()=>validateOps('ops_drafts',{...draft,status:'Live'}));
+ assert.throws(()=>validateOps('ops_drafts',{...draft,platform:'X',caption:'x'.repeat(281)}));
+ assert.throws(()=>validateOps('ops_drafts',{...draft,link:'javascript:alert(1)'}));
+ assert.throws(()=>validateOps('ops_metrics',{...metrics,source:'verified-provider'}));
+ assert.throws(()=>validateOps('ops_metrics',{...metrics,retention:101}));
+ assert.throws(()=>validateOps('ops_requests',{...req('r1',{tool:'create_draft',draft}),status:'executed',receipt:'fake'}));
+ assert.throws(()=>validateOps('ops_requests',req('r1',{tool:'publish_job'})));
+ const rows=parseEditorialCsv('title,caption,platform,date,time\r\n"Hello, creator","Line 1\nLine ""2""",YouTube,2027-01-01,19:00');
+ assert.equal(rows[0].caption,'Line 1\nLine "2"');assert.throws(()=>parseEditorialCsv('title,caption\nx,y'));
+ assert.throws(()=>parseEditorialCsv('title,caption,platform,date,time\n"oops'));
+ const ranked=rankTranscript('[01:23.5] Why is this important?\nUntimed statement');assert.equal(ranked.find(x=>x.index===0).seconds,83.5);assert.equal(ranked.find(x=>x.index===1).seconds,null);
+ const totals=metricTotals([metrics,{...metrics,views:100,retention:80,revenue:5,currency:'USD'}]);assert.equal(totals.views,300);assert.equal(totals.retention,60);assert.deepEqual(totals.revenue,{INR:10,USD:5});assert.equal(metricTotals([]).retention,null);
+});
+test('real SQLite operations CRUD, tenant isolation, approvals, atomic execution and replay',async()=>{
+ const app=await createApp({dbPath:':memory:',key:randomBytes(32),env:{NODE_ENV:'development',PUBLIC_ORIGIN:'http://localhost:3000',REGISTRATION_OPEN:'true'},serveStatic:false});
+ const headers={origin:'http://localhost:3000','x-socialhub-request':'1','content-type':'application/json'};
+ const register=async()=>{const r=await app.inject({method:'POST',url:'/api/auth/register',headers,payload:{email:randomUUID()+'@example.test',name:'Test',password:'Strong-password-'+randomUUID()}});assert.equal(r.statusCode,201,r.body);return r.cookies[0].name+'='+r.cookies[0].value;};
+ const q=(cookie,action,collection,args={},override={})=>app.inject({method:'POST',url:'/api/ultimate/records',headers:{...headers,...(cookie?{cookie}:{}),...override},payload:{action,args:{collection,...args}}});
+ const save=(c,coll,value)=>q(c,'records.create',coll,{value});
+ try{
+  const a=await register(),b=await register();
+  assert.equal((await q('', 'records.list','ops_brands')).statusCode,401);
+  assert.equal((await q(a,'records.create','ops_brands',{value:brand},{origin:'https://untrusted.invalid'})).statusCode,403);
+  assert.equal((await save(a,'ops_drafts',draft)).statusCode,404);
+  assert.equal((await save(a,'ops_brands',brand)).statusCode,200);
+  assert.deepEqual((await q(b,'records.list','ops_brands')).json().records,[]);assert.deepEqual((await q(b,'records.list_operations','ops_brands')).json().records.ops_brands,[]);assert.equal((await q(a,'records.list_operations','ops_brands')).json().records.ops_brands.length,1);
+  assert.equal((await save(b,'ops_characters',character)).statusCode,404);
+  assert.equal((await save(a,'ops_characters',character)).statusCode,200);
+  assert.equal((await save(a,'ops_drafts',{...draft,status:'approved'})).statusCode,400);
+  const linked={...draft,characterId:character.id};
+  assert.equal((await save(a,'ops_drafts',linked)).statusCode,200);
+  assert.equal((await save(a,'ops_drafts',{...linked,status:'approved'})).statusCode,400);
+  assert.equal((await save(a,'ops_drafts',{...linked,status:'review'})).statusCode,200);
+  assert.equal((await save(a,'ops_drafts',{...linked,status:'approved'})).statusCode,200);
+  assert.equal((await save(a,'ops_drafts',{...linked,caption:'changed after approval',status:'approved'})).statusCode,400);
+  assert.equal((await save(a,'ops_inbox',inbox)).statusCode,200);
+  assert.equal((await save(a,'ops_metrics',metrics)).statusCode,200);
+  assert.equal((await save(a,'ops_assets',{id:'asset1',brandId:brand.id,name:'Rights record',type:'video',language:'Malayalam',rights:'unknown',expiry:'',reference:'',notes:'Review before reuse'})).statusCode,200);
+  assert.equal((await save(a,'ops_rules',{id:'rule1',brandId:brand.id,name:'Price keyword',keyword:'price',reply:'Review pricing first',enabled:true})).statusCode,200);
+  const schedule=req('schedule1',{tool:'schedule_draft',draftId:draft.id,date:'2027-02-01',time:'08:00'});
+  assert.equal((await save(a,'ops_requests',schedule)).statusCode,200);
+  assert.equal((await q(a,'records.execute','ops_requests',{id:schedule.id,confirm:false})).statusCode,400);
+  assert.equal((await q(b,'records.execute','ops_requests',{id:schedule.id,confirm:true})).statusCode,404);
+  const executed=await q(a,'records.execute','ops_requests',{id:schedule.id,confirm:true});assert.equal(executed.statusCode,200,executed.body);assert.equal(executed.json().value.status,'executed');
+  const list=(await q(a,'records.list','ops_drafts')).json().records;assert.equal(list[0].value.status,'scheduled');assert.equal(list[0].value.date,'2027-02-01');
+  const replay=await q(a,'records.execute','ops_requests',{id:schedule.id,confirm:true});assert.deepEqual(replay.json(),executed.json());
+  assert.equal((await save(a,'ops_requests',schedule)).statusCode,409);
+  const create=req('create1',{tool:'create_draft',draft});assert.equal((await save(a,'ops_requests',create)).statusCode,200);
+  assert.equal((await q(a,'records.execute','ops_requests',{id:create.id,confirm:true})).statusCode,200);
+  assert.equal((await q(a,'records.execute','ops_requests',{id:create.id,confirm:true})).statusCode,200);
+  assert.equal((await q(a,'records.list','ops_drafts')).json().records.length,2);
+  const reply=req('reply1',{tool:'draft_reply',inboxId:inbox.id,reply:'I will send verified details.'});assert.equal((await save(a,'ops_requests',reply)).statusCode,200);
+  assert.equal((await q(a,'records.execute','ops_requests',{id:reply.id,confirm:true})).statusCode,200);
+  assert.equal((await q(a,'records.list','ops_inbox')).json().records[0].value.reply,'I will send verified details.');
+  const missing=req('missing1',{tool:'schedule_draft',draftId:'not-found',date:'2027-02-01',time:'08:00'});assert.equal((await save(a,'ops_requests',missing)).statusCode,200);
+  assert.equal((await q(a,'records.execute','ops_requests',{id:missing.id,confirm:true})).statusCode,400);
+  assert.equal((await q(a,'records.list','ops_requests')).json().records.find(r=>r.id===missing.id).value.status,'pending');
+  assert.equal((await q(a,'records.reject','ops_requests',{id:missing.id,confirm:true})).statusCode,200);
+  assert.equal((await q(a,'records.delete','ops_brands',{id:brand.id})).statusCode,409);
+  assert.equal((await q(b,'records.delete','ops_characters',{id:character.id})).statusCode,404);
+  assert.equal((await app.inject({method:'DELETE',url:'/api/account',headers:{...headers,cookie:a},payload:{confirm:'DELETE MY ACCOUNT'}})).statusCode,200);
+  assert.equal((await q(a,'records.list','ops_brands')).statusCode,401);
+ }finally{await app.close();}
+});
+
+test('4.0 publication ledger migration preserves existing receipt and adds nullable approval snapshot',async()=>{
+ const {mkdtemp,rm}=await import('node:fs/promises');const {tmpdir}=await import('node:os');const {join}=await import('node:path');const {openFactoryDb}=await import('../apps/factory/server/database.ts');
+ const dir=await mkdtemp(join(tmpdir(),'socialhub5-publish-migration-'));
+ try{let db=openFactoryDb(dir);db.exec('ALTER TABLE publish_attempts DROP COLUMN approval_json');
+ const user=randomUUID();db.prepare('INSERT INTO users VALUES(?,?,?,?)').run(user,'migration@example.test','legacy-hash',1);
+ const id=randomUUID();db.prepare("INSERT INTO publish_attempts(id,user_id,job_id,platform,title,description,profile,sha256,status,updated,created) VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(id,user,randomUUID(),'youtube','Legacy private attempt','','legacy-profile','a'.repeat(64),'accepted',1,1);db.close();
+ db=openFactoryDb(dir);const row=db.prepare('SELECT * FROM publish_attempts WHERE id=?').get(id);assert.equal(row.status,'accepted');assert.equal(row.approval_json,null);assert.equal(row.title,'Legacy private attempt');db.close();
+ }finally{await rm(dir,{recursive:true,force:true});}
+});

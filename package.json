@@ -1,6 +1,6 @@
 {
   "name": "socialhub-ultimate",
-  "version": "4.0.0",
+  "version": "5.0.0",
   "private": true,
   "type": "module",
   "author": "CodesbyFebin",
@@ -10,7 +10,7 @@
   "scripts": {
     "build": "node scripts/build.mjs && node scripts/build-ultimate.mjs",
     "start": "node server.mjs",
-    "test": "node --test tests/shared-hosting.test.mjs tests/ultimate-records.test.mjs tests/automation.test.mjs",
+    "test": "node --test tests/shared-hosting.test.mjs tests/ultimate-records.test.mjs tests/automation.test.mjs tests/operations.test.mjs",
     "typecheck": "tsc -p apps/ultimate/tsconfig.json --noEmit",
     "test:browser": "node tests/ultimate-browser.mjs"
   },

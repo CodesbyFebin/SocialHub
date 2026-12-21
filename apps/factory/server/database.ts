@@ -23,6 +23,7 @@ export function openFactoryDb(root:string,unifiedPath?:string){
  'CREATE TABLE IF NOT EXISTS publish_attempts(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,job_id TEXT NOT NULL,platform TEXT NOT NULL,title TEXT NOT NULL,description TEXT NOT NULL,scheduled TEXT,profile TEXT NOT NULL,sha256 TEXT NOT NULL,status TEXT NOT NULL,provider_job TEXT,receipt TEXT,updated INTEGER NOT NULL,created INTEGER NOT NULL,UNIQUE(user_id,job_id,platform))',
  'CREATE TABLE IF NOT EXISTS factory_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)'
  ].join(';'));
+ if(!db.prepare('PRAGMA table_info(publish_attempts)').all().some(r=>r.name==='approval_json'))db.exec('ALTER TABLE publish_attempts ADD COLUMN approval_json TEXT');
  if(unifiedPath&&existsSync(join(root,'factory.sqlite'))&&!db.prepare("SELECT value FROM factory_meta WHERE key='migration-v3'").get()){
    const legacy=new DatabaseSync(join(root,'factory.sqlite'),{readOnly:true});
    raw.exec('BEGIN IMMEDIATE');

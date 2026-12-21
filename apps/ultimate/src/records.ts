@@ -1,4 +1,5 @@
-import {parseRequest,byteSize,caps,MAX_USER_BYTES,type RecordRow} from '../../socialhub/shared/ultimate-records';
+import {isOpsCollection,opsCollections,resolveProposal,assertOpsMutation} from '../../socialhub/shared/operations';
+import {parseRequest,byteSize,caps,MAX_USER_BYTES,type RecordRow,type Collection} from '../../socialhub/shared/ultimate-records';
 declare const __ULTIMATE_OFFLINE__:boolean;
 export const OFFLINE=__ULTIMATE_OFFLINE__;
 let dbPromise:Promise<IDBDatabase>|undefined;
@@ -14,17 +15,48 @@ function database(){
 const request=<T>(r:IDBRequest<T>)=>new Promise<T>((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
 const completion=(tx:IDBTransaction)=>new Promise<void>((resolve,reject)=>{tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(tx.error??new Error('Storage transaction aborted'))});
 async function local(action:string,args:Record<string,unknown>){
- const q=parseRequest({action,args});const db=await database();const tx=db.transaction('records',q.action==='records.list'?'readonly':'readwrite');const done=completion(tx);done.catch(()=>{});
+ const q=parseRequest({action,args});const db=await database();const tx=db.transaction('records',['records.list','records.list_operations'].includes(q.action)?'readonly':'readwrite');const done=completion(tx);done.catch(()=>{});
  const store=tx.objectStore('records'),key=[q.collection,q.id];
  try{
   if(q.action==='records.list'){const rows=await request(store.index('collection').getAll(q.collection));await done;return {records:rows.map(({id,value}:RecordRow)=>({id,value}))}}
-  const old=await request(store.get(key));
-  if(q.action==='records.delete'){if(!old)throw Error('Record not found');await request(store.delete(key));await done;return {ok:true}}
+  const all:any[]=await request(store.getAll());
+  if(q.action==='records.list_operations'){const records=Object.fromEntries(opsCollections.map(c=>[c,all.filter(r=>r.collection===c).map(r=>r.value)]));await done;return {records};}
+  const lookup=(collection:Collection,id:string)=>all.find(r=>r.collection===collection&&r.id===id)?.value;
+  const old=all.find(r=>r.collection===q.collection&&r.id===q.id);
+  function references(collection:Collection,value:Record<string,any>){
+   if(isOpsCollection(collection)&&collection!=='ops_brands'&&!lookup('ops_brands',value.brandId))throw Error('Brand not found');
+   if(collection==='ops_drafts'&&value.characterId){const c=lookup('ops_characters',value.characterId);if(!c||c.brandId!==value.brandId)throw Error('Character not found in this brand');}
+  }
+  async function write(collection:Collection,id:string,value:Record<string,any>){
+   const before=all.find(r=>r.collection===collection&&r.id===id),size=byteSize(value);
+   if(!before&&all.filter(r=>r.collection===collection).length>=caps[collection])throw Error('Collection quota reached');
+   if(all.reduce((sum,r)=>sum+r.bytes,0)-(before?.bytes??0)+size>MAX_USER_BYTES)throw Error('Workspace metadata quota reached');
+   const row={collection,id,value,bytes:size};await request(store.put(row));
+   if(before)all[all.indexOf(before)]=row;else all.push(row);
+  }
+  if(q.action==='records.execute'||q.action==='records.reject'){
+   if(!old)throw Error('Proposal not found');
+   if(old.value.status!=='pending'){if(q.action==='records.execute'&&old.value.status==='executed'){await done;return {id:q.id,value:old.value};}throw Error('Proposal has already been decided');}
+   let result:{collection:string;id:string}|null=null;
+   if(q.action==='records.execute'){
+    const effect=resolveProposal(old.value,lookup);references(effect.collection,effect.value);
+    if(old.value.proposal.tool==='create_draft'&&lookup(effect.collection,effect.id))throw Error('Draft identifier already exists');
+    await write(effect.collection,effect.id,effect.value);result={collection:effect.collection,id:effect.id};
+   }
+   const value={...old.value,status:result?'executed':'rejected',decidedAt:new Date().toISOString(),result};
+   await write(q.collection,q.id,value);await done;return {id:q.id,value};
+  }
+  if(q.action==='records.delete'){
+   if(!old)throw Error('Record not found');
+   if(q.collection==='ops_brands'&&all.some(r=>opsCollections.includes(r.collection)&&r.collection!=='ops_brands'&&r.value.brandId===q.id)||q.collection==='ops_characters'&&all.some(r=>r.collection==='ops_drafts'&&r.value.characterId===q.id))throw Error('Remove dependent records before deleting');
+   await request(store.delete(key));await done;return {ok:true};
+  }
   if(q.action==='records.replace'&&!old)throw Error('Record not found');
-  const all:any[]=await request(store.getAll());if(!old&&all.filter(r=>r.collection===q.collection).length>=caps[q.collection])throw Error('Collection quota reached');
-  const size=byteSize(q.value),total=all.reduce((sum,r)=>sum+r.bytes,0)-(old?.bytes??0)+size;
-  if(total>MAX_USER_BYTES)throw Error('Workspace metadata quota reached');
-  await request(store.put({collection:q.collection,id:q.id,value:q.value,bytes:size}));await done;return {id:q.id,value:q.value};
+  if(q.collection==='ops_requests'&&old){if(JSON.stringify(q.value)===JSON.stringify(old.value)){await done;return {id:q.id,value:old.value};}throw Error('Proposal is immutable; create a new request');}
+  references(q.collection,q.value!);
+  if(old&&isOpsCollection(q.collection)&&q.collection!=='ops_brands'&&old.value.brandId!==q.value!.brandId)throw Error('Record brand cannot change');
+  if(isOpsCollection(q.collection))assertOpsMutation(q.collection,q.value!,old?.value);
+  await write(q.collection,q.id,q.value!);await done;return {id:q.id,value:q.value};
  }catch(e){try{tx.abort()}catch{}throw e}
 }
 export async function api(action:string,args:Record<string,unknown>){
