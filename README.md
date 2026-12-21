@@ -4,6 +4,14 @@
 
 SocialHub's north star is a consent-first content production and distribution pipeline: generate → edit → render → approve → schedule → publish → monitor. A single public origin connects the social workspace and AI Shorts & Video Factory using the same SocialHub session and immutable account ID. No automatic account matching or simulated provider success.
 
+## Standalone HTML5 edition
+
+[Download SocialHub 2.0 + CODEO Studio (single HTML file)](https://raw.githubusercontent.com/CodesbyFebin/SocialHub/main/standalone/index.html). Save the file and open it locally in a recent Chrome or Edge browser. No installation, server or network connection is required at runtime.
+
+The standalone edition includes the 12-platform draft workspace, extractive TF-IDF/TextRank script analysis, CODEO JSON scene editing, Canvas/MediaRecorder video rendering (MP4 when supported, WebM otherwise), local reminders and IndexedDB persistence. Video exports include SHA-256 receipts. Browser recording is silent and may differ from the planned duration; keep the tab visible while recording. Browser storage is device/profile specific. JSON backups do not include rendered video bytes; download those separately.
+
+This is a separate offline edition, not a replacement for the authenticated hosted app. It does not perform OAuth, LLM generation, background scheduling or external platform publishing. Marking a post as sent is a local manual record only.
+
 ## Current release
 
 - [CODEO Studio](docs/CODEO-INTEGRATION.md): dedicated authenticated code-to-video section, public GitHub repo scan with a persisted source snapshot, editable scene code, true FFmpeg motion clips, scene SRT, verified contact sheet, private draft handoff. The independent CODEO project is unchanged.
