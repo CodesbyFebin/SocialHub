@@ -31,6 +31,11 @@ Environment: Node 22.20.0 (sandbox-provided), Python 3.12.16, Linux x86_64.
   `unknown` and no auto-retry, non-retryable rejection → `failed`, stale lease recovery,
   per-platform rate deferral, idempotency-key replay, scope enforcement, signed webhook
   delivery with receiver-side verification.
+- `npx playwright test` (chromium): **4/4** — the two pre-existing workspace journeys
+  (desktop 1440×900, mobile 390×844) plus a new landing spec asserting the brand,
+  pipeline rail, five product tiles, 22 language entries and the sign-in/register swap.
+- Landing rendered and inspected at 1440×900 and 390×844: no page errors, no layout
+  overflow, no horizontal scroll.
 - **Not verified:** any live call to X, LinkedIn, Meta, Google, TikTok, Pinterest,
   Reddit, Discord, WhatsApp or Telegram. No provider credentials exist in this
   environment, and no app-review status was checked. Playwright coverage of the new

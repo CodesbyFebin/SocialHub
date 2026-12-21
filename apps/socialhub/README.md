@@ -21,7 +21,10 @@ outside the browser. 5.0 closes that gap end to end:
 - **Two SDKs**: `packages/sdk-ts` (`@socialhub/sdk`) and `packages/sdk-python`
   (`socialhub-sdk`), both with typed errors and webhook verification.
 - **UI**: a new **Automation** panel (queue, publish, accounts, analytics, webhooks,
-  API keys) wired to the v1 API.
+  API keys) wired to the v1 API, plus a full **landing hero** (`src/Landing.tsx`) that
+  replaces the bare sign-in box: brand bar, product tiles, the
+  Generate → Monitor rail, a workspace mock and all 22 scheduled Indian languages.
+  Everything is CSS and inline SVG — no remote fonts or images, so the CSP is unchanged.
 
 Read the detail: [audit & review](docs/AUDIT.md) · [workflow](docs/WORKFLOW.md) ·
 [API](docs/API.md) · [SDKs](docs/SDK.md) · [security](docs/SECURITY.md).
