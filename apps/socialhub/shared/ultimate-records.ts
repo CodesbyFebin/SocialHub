@@ -1,11 +1,12 @@
+import {opsCollections,opsFields,isOpsCollection,validateOps} from './operations.ts';
 // Shared untrusted-data boundary for browser IndexedDB and authenticated SQLite.
-export const collections=['episodes','channels','drafts','projects','renders'] as const;
+export const collections=['episodes','channels','drafts','projects','renders',...opsCollections] as const;
 export type Collection=typeof collections[number];
 export type Value=Record<string,any>;
 export type RecordRow={id:string;value:Value};
-export const fields:Record<Collection,string>={episodes:'episodeId',channels:'channelId',drafts:'draftId',projects:'projectId',renders:'renderId'};
+export const fields:Record<Collection,string>={episodes:'episodeId',channels:'channelId',drafts:'draftId',projects:'projectId',renders:'renderId',...opsFields};
 export const MAX_RECORD_BYTES=160_000, MAX_USER_BYTES=64*1024*1024;
-export const caps:Record<Collection,number>={episodes:2500,channels:7,drafts:2000,projects:500,renders:1000};
+export const caps:Record<Collection,number>={episodes:2500,channels:7,drafts:2000,projects:500,renders:1000,ops_brands:30,ops_characters:250,ops_drafts:2000,ops_inbox:1500,ops_metrics:2000,ops_assets:1000,ops_rules:100,ops_requests:500};
 export const channelIds=['mind-dopamine','kids-story','daily-humour','betta-daily','horror-comedy','all-stories','monopoly-test'];
 const platformIds=['instagram','youtube','facebook','x','telegram','tiktok','linkedin','pinterest','threads','reddit','whatsapp','discord'];
 const imageIds=['mind-brain','kids-appu','humour-tea','betta','horror-ghost','monopoly-hero','monopoly-scene-1','monopoly-scene-2','monopoly-scene-3','romance-drama','thriller-mystery','scifi-fantasy'];
@@ -23,6 +24,7 @@ export function validateValue(collection:Collection,raw:unknown):Value{
  if(!object(raw))return fail('Record value must be an object');
  if(byteSize(raw)>MAX_RECORD_BYTES)fail('Record is too large');
  const key=fields[collection];if(!ident(raw[key]))fail('Invalid record identifier');
+ if(isOpsCollection(collection))return validateOps(collection,raw);
  let v:Value={};
  if(collection==='channels'){
   if(!channelIds.includes(raw.channelId))fail('Unknown channel');
@@ -56,8 +58,10 @@ export function validateValue(collection:Collection,raw:unknown):Value{
  return v;
 }
 export function parseRequest(raw:unknown){
- if(!object(raw)||!['records.list','records.create','records.replace','records.delete'].includes(raw.action)||!object(raw.args))return fail('Invalid records request');
+ if(!object(raw)||!['records.list','records.create','records.replace','records.delete','records.execute','records.reject','records.list_operations'].includes(raw.action)||!object(raw.args))return fail('Invalid records request');
  const collection=collectionOf(raw.args.collection),action=String(raw.action);
+ if(action==='records.execute'||action==='records.reject'){if(collection!=='ops_requests'||!ident(raw.args.id)||raw.args.confirm!==true)fail('Explicit proposal approval required');return {action,collection,id:String(raw.args.id),value:null};}
+ if(action==='records.list_operations'){if(collection!=='ops_brands')fail('Invalid operations list');return {action,collection,id:'',value:null};}
  if(action==='records.list')return {action,collection,id:'',value:null};
  if(action==='records.delete'||action==='records.replace'){
   if(!ident(raw.args.id))fail('Invalid record ID');

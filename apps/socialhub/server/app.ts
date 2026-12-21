@@ -86,7 +86,7 @@ export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?
   reply.code(code).send({error:code===500?'Unexpected server error':err instanceof ProviderError?err.message:code===429?'Rate limit reached':err.message?.slice(0,200)||'Request failed'});
  });
  attachUltimate(app,db,req=>userFor(req).id);
- app.get('/api/health',async()=>({ok:true,version:'3.0.0',database:db.prepare('SELECT 1 AS ok').get()?.ok===1}));
+ app.get('/api/health',async()=>({ok:true,version:'5.0.0',database:db.prepare('SELECT 1 AS ok').get()?.ok===1}));
  app.get('/api/config',async()=>({googleOAuth:connector.oauthReady(),registrationOpen:env.REGISTRATION_OPEN!=='false',registrationInviteRequired:Boolean(env.SOCIALHUB_REGISTRATION_KEY)}));
  app.post('/api/auth/register',{config:{rateLimit:{max:8,timeWindow:'1 minute'}}},async(req,reply)=>{
   if(env.REGISTRATION_OPEN==='false')return reply.code(403).send({error:'Registration closed'});

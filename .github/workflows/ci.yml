@@ -74,7 +74,8 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: node tests/ultimate-browser.mjs
       - run: node tests/ultimate-hosted-browser.mjs
+      - run: node tests/operations-browser.mjs
       - uses: actions/upload-artifact@v4
         with:
-          name: SocialHub-Ultimate-4.0-HTML5
+          name: SocialHub-Ultimate-5.0-HTML5
           path: standalone/index.html

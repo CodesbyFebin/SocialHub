@@ -280,7 +280,7 @@ export async function createApp(config:Config){
   });
   app.get('/api/automation/runs',async(req,reply)=>{const uid=auth(req,reply);if(!uid)return;return db.prepare('SELECT j.* FROM jobs j JOIN automation_runs a ON a.job_id=j.id WHERE j.user_id=? ORDER BY j.created DESC LIMIT 20').all(uid).map(job)});
   let publishing=false;
-  const attempt=(r:Row)=>({id:r.id,jobId:r.job_id,platform:r.platform,title:r.title,scheduled:r.scheduled,status:r.status,profile:r.profile,sha256:r.sha256,receipt:r.receipt?JSON.parse(r.receipt):null,updated:r.updated});
+  const attempt=(r:Row)=>({id:r.id,jobId:r.job_id,platform:r.platform,title:r.title,scheduled:r.scheduled,status:r.status,profile:r.profile,sha256:r.sha256,approval:r.approval_json?JSON.parse(r.approval_json):null,receipt:r.receipt?JSON.parse(r.receipt):null,updated:r.updated});
   app.get('/api/automation/publications',async(req,reply)=>{const uid=auth(req,reply);if(!uid)return;return db.prepare('SELECT * FROM publish_attempts WHERE user_id=? ORDER BY created DESC LIMIT 100').all(uid).map(attempt)});
   app.post('/api/automation/publish/:id',{config:{rateLimit:{max:5,timeWindow:'1 minute'}}},async(req,reply)=>{
     const uid=auth(req,reply);if(!uid)return;
@@ -297,7 +297,7 @@ export async function createApp(config:Config){
       const path=join(jobsDir,id,'video.mp4'),manifest=JSON.parse(String(row.result));
       if((await stat(path)).size!==manifest.bytes||manifest.bytes>32*1024*1024||await hash(path)!==manifest.sha256)return reply.code(409).send({error:'Video size or digest verification failed.'});
       if(!db.prepare("SELECT id FROM jobs WHERE id=? AND user_id=? AND status='completed'").get(id,uid))return reply.code(404).send({error:'Export no longer exists.'});
-      uploadId=randomUUID();db.prepare("INSERT INTO publish_attempts VALUES(?,?,?,?,?,?,?,?,?,'submitting',NULL,NULL,?,?)").run(uploadId,uid,id,data.platform,data.title,data.description,data.scheduled??null,config.uploadPostProfile!,manifest.sha256,Date.now(),Date.now());
+      uploadId=randomUUID();db.prepare("INSERT INTO publish_attempts(id,user_id,job_id,platform,title,description,scheduled,profile,sha256,status,provider_job,receipt,updated,created,approval_json) VALUES(?,?,?,?,?,?,?,?,?,'submitting',NULL,NULL,?,?,?)").run(uploadId,uid,id,data.platform,data.title,data.description,data.scheduled??null,config.uploadPostProfile!,manifest.sha256,Date.now(),Date.now(),JSON.stringify({madeForKids:data.madeForKids,syntheticMedia:data.syntheticMedia,confirmedAt:new Date().toISOString()}));
       const receipt=await submitUpload(config.uploadPostKey!,config.uploadPostProfile!,uploadId,path,data);
       db.prepare("UPDATE publish_attempts SET status='accepted',provider_job=?,receipt=?,updated=? WHERE id=?").run(receipt.jobId,JSON.stringify(receipt),Date.now(),uploadId);
       return reply.code(202).send(attempt(db.prepare('SELECT * FROM publish_attempts WHERE id=?').get(uploadId)!));
@@ -319,10 +319,10 @@ export async function createApp(config:Config){
     const row=db.prepare('SELECT * FROM publish_attempts WHERE id=? AND user_id=?').get(id,uid);
     if(!row)return reply.code(404).send({error:'Publication not found.'});
     if(!canPublish(uid)||row.profile!==config.uploadPostProfile)return reply.code(503).send({error:'Provider configuration changed.'});
-    if(row.status!=='submitting'&&Date.now()-Number(row.updated)>10000)await reconcile(row);
+    if(['accepted','unknown','provider-success-unverified-url'].includes(String(row.status))&&Date.now()-Number(row.updated)>10000)await reconcile(row);
     return attempt(db.prepare('SELECT * FROM publish_attempts WHERE id=?').get(id)!);
   });
-  const timer=setInterval(()=>{if(!closing&&config.uploadPostKey){const row=db.prepare("SELECT * FROM publish_attempts WHERE status IN ('accepted','unknown','provider-success-unverified-url') AND updated<? AND (scheduled IS NULL OR scheduled<?) ORDER BY updated LIMIT 1").get(Date.now()-30000,new Date().toISOString());if(row)void reconcile(row);}},30000);timer.unref();
+  const timer=setInterval(()=>{if(!closing&&config.uploadPostKey){const row=db.prepare("SELECT * FROM publish_attempts WHERE user_id=? AND profile=? AND status IN ('accepted','unknown','provider-success-unverified-url') AND updated<? AND (scheduled IS NULL OR scheduled<?) ORDER BY updated LIMIT 1").get(config.automationOwnerId??'',config.uploadPostProfile??'',Date.now()-30000,new Date().toISOString());if(row)void reconcile(row);}},30000);timer.unref();
   app.get('/api/jobs',async(req,reply)=>{const uid=auth(req,reply);if(!uid)return;return db.prepare('SELECT * FROM jobs WHERE user_id=? ORDER BY created DESC LIMIT 100').all(uid).map(job)});
   app.post('/api/jobs',{config:{rateLimit:{max:12,timeWindow:'1 minute'}}},async(req,reply)=>{
     const uid=auth(req,reply);if(!uid)return;if(!mediaReady)return reply.code(503).send({error:'Media backend unavailable.'});

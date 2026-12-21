@@ -57,7 +57,7 @@ const server=http.createServer((req,res)=>{
  else social.server.emit('request',req,res);
 });
 const port=Number(process.env.PORT??3000);
-server.listen(port,'0.0.0.0',()=>console.log('SocialHub Ultimate 4.0 shared hosting ready on port '+port));
+server.listen(port,'0.0.0.0',()=>console.log('SocialHub Ultimate 5.0 shared hosting ready on port '+port));
 let ending=false;
 const stop=async()=>{if(ending)return;ending=true;server.close();await factory.close();await social.close();};
 for(const sig of ['SIGTERM','SIGINT'])process.once(sig,()=>{void stop().then(()=>process.exit(0));});
