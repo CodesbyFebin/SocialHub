@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createApp} from '../server/app.ts';
 const dir=await mkdtemp(join(tmpdir(),'codeo-live-')),origin='http://localhost:3000',headers={origin,'x-factory-request':'1'};
-const app=await createApp({dataDir:dir,origin,production:false});
+const app=await createApp({dataDir:dir,origin,production:false,githubLiveTestToken:process.env.CODEO_LIVE_GITHUB_TOKEN});
 try{
  const reg=await app.inject({method:'POST',url:'/api/register',headers,payload:{email:'live-codeo@example.test',password:'long-test-password'}});
  assert.equal(reg.statusCode,200,reg.body);
@@ -19,5 +19,5 @@ try{
  for(let i=0;i<200;i++){j=(await app.inject({url:'/api/jobs',headers:h})).json().find(x=>x.id===queue.json().id);if(['failed','completed'].includes(j.status))break;await new Promise(r=>setTimeout(r,250))}
  assert.equal(j.status,'completed',JSON.stringify(j));assert.match(j.result.sha256,/^[a-f0-9]{64}$/);
  assert.equal((await app.inject({url:'/api/jobs/'+j.id+'/contact-sheet.jpg',headers:h})).statusCode,200);
- console.log('PASS real unauthenticated public GitHub API → CODEO project → verified FFmpeg MP4 and contact sheet',p.source.fullName,j.result.sha256);
+ console.log('PASS real public GitHub API → CODEO project → verified FFmpeg MP4 and contact sheet',p.source.fullName,j.result.sha256);
 }finally{await app.close();await rm(dir,{recursive:true,force:true})}

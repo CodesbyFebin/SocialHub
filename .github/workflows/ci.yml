@@ -77,6 +77,8 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
       - run: npm ci
       - run: node tests/codeo-live.mjs
+        env:
+          CODEO_LIVE_GITHUB_TOKEN: ${{ github.token }}
 
   ultimate-shared:
     runs-on: ubuntu-24.04

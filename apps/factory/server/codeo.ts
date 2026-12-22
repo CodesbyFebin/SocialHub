@@ -25,10 +25,11 @@ export function normalizeRepository(request:ReturnType<typeof parseRepository>,d
  return {url:request.url,fullName:m.full_name,description:safeText(m.description??'',500),defaultBranch:safeText(m.default_branch,100),stars:m.stargazers_count,forks:m.forks_count,openIssues:m.open_issues_count,license:m.license?.spdx_id??null,topics:m.topics.map(x=>safeText(x,50)).filter(Boolean).slice(0,12),languages:sorted.slice(0,12).map(([name,bytes])=>({name:safeText(name,50),bytes,percent:total?Math.round(bytes/total*1000)/10:0})),rootEntries:c.map(x=>({name:safeText(x.name,100),type:safeText(x.type,25)})).filter(x=>x.name).slice(0,40),scannedAt:now};
 }
 export class RepositoryError extends Error {readonly status:number;constructor(status:number,message:string){super(message);this.status=status;}}
-async function jsonEndpoint(path:string){
+async function jsonEndpoint(path:string,publicFixtureToken?:string){
  // Build every URL from strict validated owner/repo segments, never from GitHub's
- // response URLs. Public-only, no PAT, no user credentials, no redirects.
- const response=await fetch('https://api.github.com'+path,{headers:{'accept':'application/vnd.github+json','user-agent':'SocialHub-CODEO','x-github-api-version':'2022-11-28'},redirect:'error',signal:AbortSignal.timeout(7000)});
+ // response URLs. Public-only; production uses no credentials. The CI token
+ // is limited to the fixed public smoke-test fixture; redirects remain forbidden.
+ const response=await fetch('https://api.github.com'+path,{headers:{'accept':'application/vnd.github+json','user-agent':'SocialHub-CODEO','x-github-api-version':'2022-11-28',...(publicFixtureToken?{authorization:'Bearer '+publicFixtureToken}:{})},redirect:'error',signal:AbortSignal.timeout(7000)});
  if(!response.ok){await response.body?.cancel();throw new RepositoryError(response.status===404?404:response.status===403||response.status===429?429:502,response.status===404?'Public repository not found.':response.status===403||response.status===429?'GitHub denied or rate-limited the public request.':'GitHub repository API unavailable.');}
  const limit=768*1024;
  if(Number(response.headers.get('content-length')||0)>limit){await response.body?.cancel();throw new RepositoryError(413,'Repository response exceeds the scanner limit.');}
@@ -38,14 +39,15 @@ async function jsonEndpoint(path:string){
  finally{reader.releaseLock();}
  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
 }
-export async function scanPublicRepository(input:string):Promise<RepoSnapshot>{
+export async function scanPublicRepository(input:string,liveTestToken?:string):Promise<RepoSnapshot>{
  const request=parseRepository(input);
  const root='/repos/'+encodeURIComponent(request.owner)+'/'+encodeURIComponent(request.repo);
+ const token=request.owner.toLowerCase()==='octocat'&&request.repo.toLowerCase()==='hello-world'?liveTestToken:undefined;
  try{
-  const meta=await jsonEndpoint(root);
+  const meta=await jsonEndpoint(root,token);
   const identity=metaSchema.parse(meta);
   if(identity.full_name.toLowerCase()!==(request.owner+'/'+request.repo).toLowerCase())throw new RepositoryError(502,'Repository identity mismatch.');
-  const [langs,contents]=await Promise.all([jsonEndpoint(root+'/languages'),jsonEndpoint(root+'/contents')]);
+  const [langs,contents]=await Promise.all([jsonEndpoint(root+'/languages',token),jsonEndpoint(root+'/contents',token)]);
   return normalizeRepository(request,meta,langs,contents);
  }catch(e){if(e instanceof RepositoryError)throw e;throw new RepositoryError(502,'GitHub scan could not be verified. No substitute repository data was generated.');}
 }
