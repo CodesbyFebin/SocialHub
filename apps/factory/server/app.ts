@@ -17,8 +17,9 @@ const sha=(s:string)=>createHash('sha256').update(s).digest('hex');
 const credentials=z.object({email:z.email().max(254).transform(s=>s.toLowerCase()),password:z.string().min(12).max(128),invite:z.string().max(256).optional()}).strict();
 const idSchema=z.string().uuid();
 type Row=Record<string,any>;
-export type Config={dataDir:string;origin:string;production:boolean;invite?:string;openaiKey?:string;openaiModel?:string;maxStorage?:number;distDir?:string;socialhubOrigin?:string;ollamaOrigin?:string;ollamaModel?:string;socialRequest?:typeof fetch};
+export type Config={dataDir:string;origin:string;production:boolean;invite?:string;openaiKey?:string;openaiModel?:string;maxStorage?:number;distDir?:string;socialhubOrigin?:string;ollamaOrigin?:string;ollamaModel?:string;socialRequest?:typeof fetch;githubLiveTestToken?:string};
 export async function createApp(config:Config){
+  if(config.production&&config.githubLiveTestToken)throw new Error('GitHub live-test credentials are not allowed in production.');
   if(config.production&&(!config.origin.startsWith('https://')||(!config.socialhubOrigin&&(!config.invite||config.invite.length<24))))throw new Error('Production requires HTTPS APP_ORIGIN and a registration key of at least 24 characters.');
   const root=resolve(config.dataDir),assetsDir=join(root,'assets'),jobsDir=join(root,'jobs'),dist=resolve(config.distDir??'dist');
   mkdirSync(assetsDir,{recursive:true,mode:0o700});mkdirSync(jobsDir,{recursive:true,mode:0o700});
@@ -130,7 +131,7 @@ export async function createApp(config:Config){
     if(scanning)return reply.code(429).send({error:'Repository scanner busy; retry shortly.'});
     scanning=true;
     try{
-      const source=await scanPublicRepository(data.url);
+      const source=await scanPublicRepository(data.url,config.githubLiveTestToken);
       if(projectCount(uid)>=50)return reply.code(409).send({error:'CODEO project limit reached.'});
       return reply.code(201).send(insertProject(uid,repositoryProgram(source,data.ratio,data.duration),source));
     }catch(e){return reply.code(e instanceof RepositoryError?e.status:502).send({error:e instanceof RepositoryError?e.message:'Unable to verify repository scan.'});}

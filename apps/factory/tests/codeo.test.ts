@@ -67,3 +67,7 @@ test('CODEO project API: signed-in owner, strict inputs, revision, exports and r
   assert.deepEqual((await req('GET','/api/codeo/projects',undefined,a)).json(),[]);
  }finally{await app.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('production refuses CI-only GitHub credential configuration',async()=>{
+ await assert.rejects(createApp({dataDir:'/unused',origin:'https://example.test',production:true,invite:'test-invite-12345678901234567890',githubLiveTestToken:'test-only-placeholder'}),/live-test credentials are not allowed in production/);
+});
