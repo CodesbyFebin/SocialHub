@@ -270,7 +270,10 @@ export class PublishQueue {
       const result = await adapter.publish(token, {caption: post.caption, title: post.title ?? undefined, link: post.link ?? undefined, media, target}, this.opts.ctx);
       const at = this.now();
       this.opts.db
-        .prepare("UPDATE post_targets SET status='published',provider_post_id=?,provider_url=?,receipt_json=?,lease_until=NULL,last_error=NULL,last_error_code=NULL,published_at=?,updated_at=? WHERE id=?")
+        // Guarded by status: a worker that lost its lease (row already recovered to
+        // 'unknown' or cancelled by the owner) still records its receipt, but it can
+        // never overwrite a state that another actor moved on from.
+        .prepare("UPDATE post_targets SET status='published',provider_post_id=?,provider_url=?,receipt_json=?,lease_until=NULL,last_error=NULL,last_error_code=NULL,published_at=?,updated_at=? WHERE id=? AND status IN ('publishing','unknown')")
         .run(result.providerPostId, result.url ?? null, JSON.stringify(result.receipt ?? {}), at, at, row.id);
       this.finishAttempt(attemptId, 'published', {httpStatus: 200, latencyMs: at - startedAt});
       this.refreshPostStatus(row.post_id, row.user_id);
@@ -336,8 +339,14 @@ export class PublishQueue {
   }
 
   /** One scheduler pass: recover, pick due targets, claim, deliver. */
+  /** Idempotency responses are only replayed for 24h; drop the rest so the table cannot grow forever. */
+  pruneIdempotencyKeys(maxAgeMs = 24 * 60 * 60 * 1000): number {
+    return Number(this.opts.db.prepare('DELETE FROM idempotency_keys WHERE created_at<?').run(this.now() - maxAgeMs).changes);
+  }
+
   async tick(opts: {limit?: number; concurrency?: number} = {}): Promise<{claimed: number; outcomes: DeliveryOutcome[]}> {
     this.recoverStaleLeases();
+    this.pruneIdempotencyKeys();
     const at = this.now();
     const limit = Math.min(Math.max(opts.limit ?? 10, 1), 50);
     const due = this.opts.db

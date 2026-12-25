@@ -1,0 +1,46 @@
+name: SocialHub external integration (live GitHub API)
+
+# Real, un-mocked integration: GitHub public API → CODEO project → FFmpeg render.
+# Kept out of the required gate because a shared runner IP can exhaust GitHub's
+# unauthenticated quota; the workflow reports that case as EXTERNAL, not as a product failure.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * *'
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  codeo-live:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'external-integration'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/factory
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/factory/package-lock.json
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+      - run: npm ci
+      - name: Live GitHub API → CODEO → MP4
+        id: live
+        env:
+          # Minimum permissions: read-only token used only to raise GitHub's rate limit
+          # from 60 to 5,000 requests/hour. The app sends it to api.github.com only.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node tests/codeo-live.mjs
+      - name: Report external vs product failure
+        if: failure()
+        run: |
+          if [ "${{ steps.live.outcome }}" = "failure" ]; then
+            echo "### CODEO live integration failed" >> "$GITHUB_STEP_SUMMARY"
+            echo "Exit code 2 means GitHub rate-limited the runner IP (external). Exit code 1 means a product assertion failed." >> "$GITHUB_STEP_SUMMARY"
+            echo "See the job log for the EXTERNAL_FAILURE / AssertionError line." >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -15,6 +15,7 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from socialhub import SocialHub, webhooks  # noqa: E402
+from socialhub.webhooks import ReplayGuard  # noqa: E402
 from socialhub.errors import (  # noqa: E402
     NotFoundError,
     RateLimitError,
@@ -165,6 +166,20 @@ class SocialHubTests(unittest.TestCase):
         self.assertFalse(webhooks.verify(body, header, secret, tolerance_seconds=1, now=time.time() + 3600))
         self.assertEqual(webhooks.parse(body)["type"], "publish.succeeded")
 
+
+    def test_replay_guard_accepts_once_and_expires(self) -> None:
+        clock = [1_000_000.0]
+        t = 1_000_000
+        guard = ReplayGuard(tolerance_seconds=300, max_entries=3, now=lambda: clock[0])
+        self.assertTrue(guard.check("d1", t))
+        self.assertFalse(guard.check("d1", t), "replayed id must be rejected")
+        self.assertFalse(guard.check("", t), "missing id must be rejected")
+        self.assertTrue(guard.check("d2", t))
+        guard.check("d3", t)
+        guard.check("d4", t)
+        self.assertLessEqual(len(guard), 3, "map stays bounded")
+        clock[0] += 400
+        self.assertTrue(guard.check("d4", t + 400), "id is forgotten after the window")
 
 if __name__ == "__main__":
     unittest.main()

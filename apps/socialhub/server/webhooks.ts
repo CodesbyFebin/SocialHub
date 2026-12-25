@@ -142,7 +142,10 @@ export class WebhookService {
     if (!row) throw new ProviderError(404, 'Webhook endpoint not found', {code: 'not_found'});
     if (patch.url) {
       const parsed = new URL(patch.url);
-      if (isPrivateAddress(parsed.hostname) && this.opts.env.NODE_ENV === 'production') throw new ProviderError(400, 'Webhook URLs may not point at private addresses', {code: 'validation'});
+      if (!['https:', 'http:'].includes(parsed.protocol)) throw new ProviderError(400, 'Webhook URLs must be http(s)', {code: 'validation'});
+      const dev = this.opts.env.NODE_ENV !== 'production';
+      if (parsed.protocol === 'http:' && !dev && !isPrivateAddress(parsed.hostname)) throw new ProviderError(400, 'Webhook URLs must use https in production', {code: 'validation'});
+      if (isPrivateAddress(parsed.hostname) && !dev) throw new ProviderError(400, 'Webhook URLs may not point at private addresses', {code: 'validation'});
     }
     this.opts.db
       .prepare('UPDATE webhook_endpoints SET url=?,events=?,active=?,description=?,updated_at=?,disabled_reason=NULL WHERE id=? AND user_id=?')

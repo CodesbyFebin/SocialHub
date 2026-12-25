@@ -47,3 +47,14 @@ The generated test fixtures are synthetic test media only; production uses uploa
 32 MiB each, up to 40 source files per account, 8 clips per render, total 90 seconds, 4096x4096 source dimension limit, up to 20 retained render jobs per account and 100 globally, max four active jobs, one renderer per process. 100 draft snapshots/account. Local AI analysis is available offline; model-generated text requires API configuration and user consent. Server-side API calls may incur charges. The project is single-instance; do not run multiple processes against its SQLite/job directory. A public multi-tenant commercial service requires stronger process isolation, abuse controls, backups, external security testing, and operation monitoring.
 
 See [audit](docs/AUDIT.md), [architecture/security](docs/ARCHITECTURE.md), [verification](docs/VERIFICATION.md).
+
+## CODEO and the GitHub API
+
+`/api/codeo/scan` reads a public repository through GitHub's REST API. Unauthenticated
+calls are limited to 60 requests/hour per IP, which shared CI runners exhaust; the client
+retries 429/403-with-`x-ratelimit-remaining: 0`/5xx with exponential backoff (honouring
+`Retry-After` and `x-ratelimit-reset`) and reports a still-exhausted quota as an
+**external** failure (HTTP 429, `external: true`), never as a repository error.
+
+Set `GITHUB_TOKEN` (read-only is enough) to raise the limit to 5,000 requests/hour.
+The token is sent to `api.github.com` only and is never logged.

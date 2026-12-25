@@ -1,6 +1,6 @@
 import type {FastifyInstance, FastifyReply, FastifyRequest} from 'fastify';
 import type {DatabaseSync} from 'node:sqlite';
-import {randomUUID} from 'node:crypto';
+import {randomUUID, timingSafeEqual} from 'node:crypto';
 import {z} from 'zod';
 import {platforms, type Platform} from '../shared/schema.ts';
 import {ApiError, ProviderError, badRequest, conflict, notFound} from './errors.ts';
@@ -623,9 +623,13 @@ export async function attachV1(app: FastifyInstance, deps: V1Deps): Promise<V1Ha
 
     // ------------------------------------------------------------- cron
     v1.post('/internal/tick', async (req, reply) => {
-      const token = req.headers['x-socialhub-tick'];
-      const expected = deps.env.SOCIALHUB_TICK_TOKEN;
-      if (expected && token !== expected) return reply.code(403).send({error: {code: 'forbidden', message: 'Invalid tick token'}});
+      const token = typeof req.headers['x-socialhub-tick'] === 'string' ? (req.headers['x-socialhub-tick'] as string) : '';
+      const expected = deps.env.SOCIALHUB_TICK_TOKEN ?? '';
+      // constant-time compare so the token cannot be probed byte by byte
+      const supplied = Buffer.from(token, 'utf8');
+      const wanted = Buffer.from(expected, 'utf8');
+      const matches = expected.length > 0 && supplied.length === wanted.length && timingSafeEqual(supplied, wanted);
+      if (expected && !matches) return reply.code(403).send({error: {code: 'forbidden', message: 'Invalid tick token'}});
       if (!expected && deps.production) return reply.code(503).send({error: {code: 'unavailable', message: 'Set SOCIALHUB_TICK_TOKEN to enable external ticks'}});
       await deps.runTick();
       return {ok: true, at: now()};

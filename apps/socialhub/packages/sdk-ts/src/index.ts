@@ -251,7 +251,8 @@ class AnalyticsResource {
   }
 }
 
-export {verifyWebhook, parseWebhookEvent} from './webhooks.ts';
+export {verifyWebhook, parseWebhookEvent, createReplayGuard} from './webhooks.ts';
+export type {VerifyWebhookOptions, ReplayGuard, ReplayGuardOptions} from './webhooks.ts';
 export {SocialHubError, AuthenticationError, PermissionError, ValidationError, NotFoundError, RateLimitError, NetworkError} from './errors.ts';
 export type * from './types.ts';
 export {Transport} from './http.ts';

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import type {AddressInfo} from 'node:net';
 import {createHmac} from 'node:crypto';
-import {SocialHub, RateLimitError, ValidationError, verifyWebhook, parseWebhookEvent} from '../src/index.ts';
+import {SocialHub, RateLimitError, ValidationError, verifyWebhook, parseWebhookEvent, createReplayGuard} from '../src/index.ts';
 
 interface Call {
   method: string;
@@ -172,4 +172,20 @@ test('webhook secrets are created and signatures verify with WebCrypto', async (
   } finally {
     await api.close();
   }
+});
+
+test('replay guard accepts a delivery once and forgets it after the window', () => {
+  let now = 1_000_000;
+  const guard = createReplayGuard({toleranceSeconds: 300, maxEntries: 3, now: () => now});
+  assert.equal(guard.check({deliveryId: 'd1', timestamp: 1000}), true);
+  assert.equal(guard.check({deliveryId: 'd1', timestamp: 1000}), false, 'a replayed id is rejected');
+  assert.equal(guard.check({deliveryId: '', timestamp: 1000}), false, 'a missing id is rejected');
+  assert.equal(guard.check({deliveryId: 'd2', timestamp: 1000}), true);
+  // the map is bounded: the oldest id is evicted rather than growing forever
+  guard.check({deliveryId: 'd3', timestamp: 1000});
+  guard.check({deliveryId: 'd4', timestamp: 1000});
+  assert.ok(guard.size <= 3);
+  // after the window the same id is accepted again (pruned)
+  now += 400_000;
+  assert.equal(guard.check({deliveryId: 'd4', timestamp: 1400}), true);
 });
