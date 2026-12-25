@@ -9,7 +9,8 @@ export function migrateV6(db: DatabaseSync) {
     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     secret_encrypted TEXT NOT NULL,
     enabled_at INTEGER,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    last_counter INTEGER
   );
   CREATE TABLE IF NOT EXISTS mfa_recovery_codes(
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -25,4 +26,6 @@ export function migrateV6(db: DatabaseSync) {
   );
   CREATE INDEX IF NOT EXISTS mfa_challenges_expiry ON mfa_challenges(expires_at);
   `);
+  const columns = db.prepare('PRAGMA table_info(mfa_credentials)').all() as Array<{name: string}>;
+  if (!columns.some((c) => c.name === 'last_counter')) db.exec('ALTER TABLE mfa_credentials ADD COLUMN last_counter INTEGER');
 }

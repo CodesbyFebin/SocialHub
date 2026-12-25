@@ -3,7 +3,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {digest, randomToken} from './security.ts';
-import {generateRecoveryCodes, generateSecret, hashRecoveryCode, otpauthUrl, verifyTotp} from './mfa.ts';
+import {generateRecoveryCodes, generateSecret, hashRecoveryCode, otpauthUrl, verifyTotp, verifyTotpCounter} from './mfa.ts';
 
 export interface MfaUser {
   id: string;
@@ -55,7 +55,7 @@ export function attachMfa(app: FastifyInstance, deps: MfaDeps) {
   };
 
   const credential = (userId: string) =>
-    deps.db.prepare('SELECT * FROM mfa_credentials WHERE user_id=?').get(userId) as {user_id: string; secret_encrypted: string; enabled_at: number | null} | undefined;
+    deps.db.prepare('SELECT * FROM mfa_credentials WHERE user_id=?').get(userId) as {user_id: string; secret_encrypted: string; enabled_at: number | null; last_counter: number | null} | undefined;
 
   const consumeRecoveryCode = (userId: string, code: string): boolean => {
     const hash = hashRecoveryCode(code);
@@ -69,7 +69,15 @@ export function attachMfa(app: FastifyInstance, deps: MfaDeps) {
     const row = credential(userId);
     if (!row?.enabled_at) return false;
     const secret = deps.vault.decrypt<string>(row.secret_encrypted, aad(userId));
-    if (verifyTotp(secret, code, {time: now()})) return true;
+    const counter = verifyTotpCounter(secret, code, {time: now()});
+    if (counter !== null) {
+      // Replay protection: a code is accepted once. Its counter is persisted, so a
+      // replayed code fails even from another process or after a restart.
+      const last = (row as {last_counter?: number | null}).last_counter ?? -1;
+      if (counter <= last) return false;
+      deps.db.prepare('UPDATE mfa_credentials SET last_counter=? WHERE user_id=?').run(counter, userId);
+      return true;
+    }
     return consumeRecoveryCode(userId, code);
   };
 
@@ -95,8 +103,9 @@ export function attachMfa(app: FastifyInstance, deps: MfaDeps) {
     if (!row) fail(400, 'Start setup first');
     if (row!.enabled_at) fail(409, 'Multi-factor authentication is already enabled');
     const secret = deps.vault.decrypt<string>(row!.secret_encrypted, aad(user.id));
-    if (!verifyTotp(secret, code, {time: now()})) fail(401, 'That code is not valid');
-    deps.db.prepare('UPDATE mfa_credentials SET enabled_at=? WHERE user_id=?').run(now(), user.id);
+    const counter = verifyTotpCounter(secret, code, {time: now()});
+    if (counter === null) fail(401, 'That code is not valid');
+    deps.db.prepare('UPDATE mfa_credentials SET enabled_at=?,last_counter=? WHERE user_id=?').run(now(), counter, user.id);
     const codes = generateRecoveryCodes(8);
     deps.db.prepare('DELETE FROM mfa_recovery_codes WHERE user_id=?').run(user.id);
     const insert = deps.db.prepare('INSERT INTO mfa_recovery_codes(user_id,hash,used_at) VALUES(?,?,NULL)');

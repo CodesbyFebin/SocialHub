@@ -79,3 +79,19 @@ Environment: Node 22.20.0, Python 3.12.16, Chromium (system Chrome), FFmpeg stat
   `voice:use` scope enforcement.
 - **Not verified:** any live Sarvam call (no `SARVAM_API_KEY` here), and the browser
   flow for MFA (API-tested only — no UI yet).
+
+## v6.0 RC2 verification (26 December 2026)
+
+Environment: Node 22.20.0, Python 3.12.16, Chromium (system Chrome), FFmpeg static.
+
+- `npx tsc --noEmit` — clean.
+- `npm test` — **57/57**: 52 from the first 6.0 pass plus 5 in `tests/account.test.ts`
+  (email verification, password reset, mail webhook transport, production 503) and the
+  shared-rate-limit test in `hardening-v51.test.ts`; the MFA test now also asserts TOTP
+  replay is refused.
+- Root `tests/ultimate-episodes.test.mjs` — **2/2** (11 episodes / 7 channels; bulk
+  `records.import` idempotent).
+- Playwright — 4/4 (UI unchanged).
+- `npm run build` — bundle built.
+- Not verified here: any live email send (no provider configured), any live Sarvam call
+  (no key), Firefox/WebKit (host lacks system libraries).

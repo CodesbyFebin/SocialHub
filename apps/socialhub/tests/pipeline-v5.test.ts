@@ -18,7 +18,7 @@ const PNG = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffe
 
 function seedUser(db: any) {
   const id = randomUUID();
-  db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?)').run(id, `u${Math.random().toString(36).slice(2)}@test.dev`, 'Owner', null, null, Date.now());
+  db.prepare('INSERT INTO users(id,email,name,password_hash,google_sub,created_at) VALUES(?,?,?,?,?,?)').run(id, `u${Math.random().toString(36).slice(2)}@test.dev`, 'Owner', null, null, Date.now());
   db.prepare('INSERT INTO workspaces VALUES(?,?,?,?)').run(id, 0, '{}', Date.now());
   return id;
 }

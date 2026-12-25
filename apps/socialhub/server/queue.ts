@@ -84,27 +84,30 @@ const DEFAULT_RATE = 20;
 
 /** Simple per-platform token bucket, refilled lazily. */
 class RateLimiter {
-  private buckets = new Map<string, {tokens: number; updatedAt: number}>();
-  private readonly perMinute: number;
+  private readonly db: DatabaseSync;
   private readonly now: () => number;
-  constructor(perMinute: number, now: () => number) {
-    this.perMinute = perMinute;
+  constructor(db: DatabaseSync, now: () => number) {
+    this.db = db;
     this.now = now;
   }
-  take(platform: Platform, limit = this.perMinute): boolean {
-    const capacity = limit;
-    const refillPerMs = limit / 60_000;
-    const bucket = this.buckets.get(platform) ?? {tokens: capacity, updatedAt: this.now()};
-    const elapsed = this.now() - bucket.updatedAt;
-    bucket.tokens = Math.min(capacity, bucket.tokens + elapsed * refillPerMs);
-    bucket.updatedAt = this.now();
-    if (bucket.tokens < 1) {
-      this.buckets.set(platform, bucket);
-      return false;
-    }
-    bucket.tokens -= 1;
-    this.buckets.set(platform, bucket);
-    return true;
+
+  /**
+   * Fixed-window counter persisted in SQLite, so the limit is shared by every
+   * process using the database (an in-memory bucket reset on restart and was
+   * per-instance). One statement: increment inside the window, reset across it.
+   */
+  take(platform: Platform, limit: number): boolean {
+    const windowStart = Math.floor(this.now() / 60_000) * 60_000;
+    const row = this.db
+      .prepare(
+        `INSERT INTO rate_counters(bucket,window_start,count) VALUES(?,?,1)
+         ON CONFLICT(bucket) DO UPDATE SET count = CASE WHEN window_start=excluded.window_start THEN count+1 ELSE 1 END,
+           window_start = excluded.window_start
+         RETURNING count`,
+      )
+      .get(platform, windowStart) as {count: number} | undefined;
+    const count = row?.count ?? 1;
+    return count <= limit;
   }
 }
 
@@ -127,7 +130,7 @@ export class PublishQueue {
   constructor(opts: QueueOptions) {
     this.opts = opts;
     this.now = opts.now ?? (() => Date.now());
-    this.limiter = new RateLimiter(opts.ratePerMinute?.Twitter ?? DEFAULT_RATE, this.now);
+    this.limiter = new RateLimiter(opts.db, this.now);
   }
 
   get id() {

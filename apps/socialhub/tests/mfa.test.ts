@@ -59,11 +59,18 @@ test('MFA: setup, enable with a code, challenge on login, recovery code, disable
     const challenge = login.json().challenge;
     assert.equal((await app.inject({url: '/api/auth/me', headers})).statusCode, 401);
 
+    // The code used to enable MFA is already spent, so log in with the next window's code.
+    const nextCode = (code: string) => totp(code, {time: Date.now() + 30_000});
     assert.equal((await app.inject({method: 'POST', url: '/api/auth/login/mfa', headers, payload: {challenge, code: '000000'}})).statusCode, 401);
-    const verified = await app.inject({method: 'POST', url: '/api/auth/login/mfa', headers, payload: {challenge, code: totp(secret)}});
+    const verified = await app.inject({method: 'POST', url: '/api/auth/login/mfa', headers, payload: {challenge, code: nextCode(secret)}});
     assert.equal(verified.statusCode, 200, verified.body);
     const session = String(verified.headers['set-cookie']).split(';')[0];
     assert.equal((await app.inject({url: '/api/auth/me', headers: {...headers, cookie: session}})).statusCode, 200);
+
+    // replay protection: the same TOTP code cannot be used a second time, even with a fresh challenge
+    const replay = await app.inject({method: 'POST', url: '/api/auth/login', headers, payload: {email: 'mfa@example.test', password: 'very-long-test-password'}});
+    const replayed = await app.inject({method: 'POST', url: '/api/auth/login/mfa', headers, payload: {challenge: replay.json().challenge, code: nextCode(secret)}});
+    assert.equal(replayed.statusCode, 401, 'a replayed TOTP code must be refused');
 
     // a recovery code works once and is then burned
     const recovery = enabled.json().recovery_codes[0];
@@ -73,8 +80,8 @@ test('MFA: setup, enable with a code, challenge on login, recovery code, disable
     const reused = await app.inject({method: 'POST', url: '/api/auth/login', headers, payload: {email: 'mfa@example.test', password: 'very-long-test-password'}});
     assert.equal((await app.inject({method: 'POST', url: '/api/auth/login/mfa', headers, payload: {challenge: reused.json().challenge, code: recovery}})).statusCode, 401);
 
-    // disable with a valid code, then password-only login works again
-    const disable = await app.inject({method: 'POST', url: '/api/auth/mfa/disable', headers: {...headers, cookie: session}, payload: {code: totp(secret)}});
+    // disable with an unused recovery code (the TOTP step for this window is already spent), then password-only login works again
+    const disable = await app.inject({method: 'POST', url: '/api/auth/mfa/disable', headers: {...headers, cookie: session}, payload: {code: enabled.json().recovery_codes[1]}});
     assert.equal(disable.statusCode, 200, disable.body);
     const plain = await app.inject({method: 'POST', url: '/api/auth/login', headers, payload: {email: 'mfa@example.test', password: 'very-long-test-password'}});
     assert.equal(plain.statusCode, 200);

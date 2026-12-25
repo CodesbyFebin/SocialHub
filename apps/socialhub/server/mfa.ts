@@ -72,17 +72,22 @@ export function totp(secret: string, options: TotpOptions = {}): string {
   return hotp(secret, counter, options.digits ?? 6);
 }
 
-export function verifyTotp(secret: string, code: string, options: TotpOptions = {}): boolean {
+/** Returns the matched time counter (for replay protection) or null. */
+export function verifyTotpCounter(secret: string, code: string, options: TotpOptions = {}): number | null {
   const digits = options.digits ?? 6;
-  if (!new RegExp(`^\\d{${digits}}$`).test(code)) return false;
+  if (!new RegExp(`^\\d{${digits}}$`).test(code)) return null;
   const step = (options.step ?? 30) * 1000;
   const counter = Math.floor((options.time ?? Date.now()) / step);
   const drift = options.window ?? 1;
   for (let delta = -drift; delta <= drift; delta++) {
     const candidate = hotp(secret, counter + delta, digits);
-    if (timingSafeEqual(Buffer.from(candidate), Buffer.from(code))) return true;
+    if (timingSafeEqual(Buffer.from(candidate), Buffer.from(code))) return counter + delta;
   }
-  return false;
+  return null;
+}
+
+export function verifyTotp(secret: string, code: string, options: TotpOptions = {}): boolean {
+  return verifyTotpCounter(secret, code, options) !== null;
 }
 
 export function otpauthUrl(args: {issuer: string; account: string; secret: string}): string {

@@ -25,6 +25,8 @@ import {buildOpenApi} from './openapi.ts';
 import {startWorker,type WorkerHandle} from './worker.ts';
 import {attachMfa,mfaEnabled,createMfaChallenge} from './mfa-routes.ts';
 import {SarvamSpeech} from './sarvam.ts';
+import {attachAccount} from './account-routes.ts';
+import {createMailer} from './mail.ts';
 import {persistSchema,initialState,credentials,registerSchema,platforms} from '../shared/schema.ts';
 import type {Platform} from '../shared/schema.ts';
 type User={id:string;email:string;name:string;password_hash:string|null;google_sub:string|null};
@@ -68,7 +70,7 @@ export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?
  function addUser(email:string,name:string,pw:string|null,sub:string|null):User{
   const id=randomUUID();const user={id,email,name,password_hash:pw,google_sub:sub};
   db.exec('BEGIN IMMEDIATE');try{
-   db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?)').run(id,email,name,pw,sub,Date.now());
+   db.prepare('INSERT INTO users(id,email,name,password_hash,google_sub,created_at) VALUES(?,?,?,?,?,?)').run(id,email,name,pw,sub,Date.now());
    const handle=email.split('@')[0].replace(/[^a-zA-Z0-9_.-]/g,'').slice(0,80)||'you';
    db.prepare('INSERT INTO workspaces VALUES(?,?,?,?)').run(id,0,JSON.stringify(initialState(name,handle)),Date.now());db.exec('COMMIT');return user;
   }catch(e){db.exec('ROLLBACK');throw e}
@@ -100,7 +102,9 @@ export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?
   }
  });
  app.setErrorHandler((err:any,_req,reply)=>{
-  const code=err instanceof ProviderError?err.status:err.statusCode&&err.statusCode>=400&&err.statusCode<600?err.statusCode:500;
+  // A zod validation failure is the caller's mistake, not a server error.
+  const isValidation=err?.name==='ZodError'||Array.isArray(err?.issues);
+  const code=err instanceof ProviderError?err.status:isValidation?400:err.statusCode&&err.statusCode>=400&&err.statusCode<600?err.statusCode:500;
   reply.code(code).send({error:code===500?'Unexpected server error':err instanceof ProviderError?err.message:code===429?'Rate limit reached':err.message?.slice(0,200)||'Request failed'});
  });
  attachUltimate(app,db,req=>userFor(req).id);
@@ -165,7 +169,8 @@ export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?
   return createdSession(reply,user);
  });
  attachMfa(app,{db,vault:cryptoVault,userFor:req=>userFor(req),createdSession:(reply,user)=>createdSession(reply,user as User),production});
- app.get('/api/auth/me',async req=>{const {id,email,name}=userFor(req);return {id,email,name,mfaEnabled:mfaEnabled(db,id)};});
+ attachAccount(app,{db,mailer:createMailer(env,opts.fetcher),origin,userFor:req=>userFor(req)});
+ app.get('/api/auth/me',async req=>{const {id,email,name}=userFor(req);const row=db.prepare('SELECT email_verified FROM users WHERE id=?').get(id) as {email_verified:number}|undefined;return {id,email,name,mfaEnabled:mfaEnabled(db,id),emailVerified:Boolean(row?.email_verified)};});
  app.post('/api/auth/logout',async(req,reply)=>{if(req.cookies[SESSION])db.prepare('DELETE FROM sessions WHERE hash=?').run(digest(req.cookies[SESSION]!));reply.clearCookie(SESSION,{path:'/'});return {ok:true};});
  app.get('/api/state',async(req)=>{const u=userFor(req);const r=db.prepare('SELECT revision,state,updated_at FROM workspaces WHERE user_id=?').get(u.id) as any;return {revision:r.revision,state:persistSchema.parse(JSON.parse(r.state)),updatedAt:r.updated_at};});
  app.put('/api/state',async(req,reply)=>{

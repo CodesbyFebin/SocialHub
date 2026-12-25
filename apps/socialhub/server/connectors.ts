@@ -2,7 +2,8 @@ import {z} from 'zod';
 import {platforms,type Platform} from '../shared/schema.ts';
 export type Token={access:string;refresh?:string;expiresAt?:number;scope?:string};
 export type Identity={id:string;label:string};
-export class ProviderError extends Error{status:number;constructor(status:number,message='Provider request failed'){super(message);this.status=status}}
+import {ProviderError} from './errors.ts';
+export {ProviderError};
 type Fetcher=typeof fetch;
 async function jsonRequest(url:string,init:RequestInit={},fetcher:Fetcher=fetch){
  let res:Response;

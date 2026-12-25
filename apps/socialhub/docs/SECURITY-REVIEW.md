@@ -38,6 +38,19 @@ tests that try to break each guarantee.
   secret, codes and pending challenges.
 - `GET /api/auth/me` now reports `mfaEnabled`.
 
+## v6.0 RC2 additions (same branch)
+
+| Finding | Fix | Test |
+|---|---|---|
+| **TOTP replay**: a valid 6-digit code could be reused inside its 30 s window (and the ±1 step tolerance widened that). | The matched time counter is stored (`mfa_credentials.last_counter`); any code whose counter is ≤ the stored one is refused, across processes and restarts. Enrolment also burns its counter. | `mfa.test.ts` › *replay protection* step: same code with a fresh challenge → 401 |
+| **Email verification / password reset** did not exist. | Hashed, single-use, expiring tokens (`auth_tokens`); `/password/forgot` answers identically for unknown addresses; reset revokes every session and burns sibling tokens; verification flips `email_verified`. | `account.test.ts` (4 tests) |
+| **Mailer**: a link must not be invented when no transport exists. | `MAIL_WEBHOOK_URL` transport (POST JSON); in production without it the endpoints return `503 not_configured`; dev uses a console outbox and returns the token **only** for that transport. | `account.test.ts` › webhook + production 503 |
+| **Rate limiter was in-memory** — per process, reset on restart, so two workers each got the full budget. | Fixed-window counter in SQLite (`rate_counters`, one upsert … RETURNING), shared by every process on the database. | `hardening-v51.test.ts` › *two workers share one budget* |
+| **Duplicate `ProviderError` classes** (connectors.ts vs errors.ts): errors thrown by the new modules were not recognised by the app error handler → 500 instead of 403/503. | connectors.ts now re-exports the single class from errors.ts. | account/voice tests assert 503/402 codes |
+| **Zod validation errors** surfaced as 500. | The app error handler maps Zod issues to `400`. | password-reset weak password → 400 |
+| **`INSERT INTO users VALUES(…)`** broke as soon as `email_verified` was added to `users` (registration returned 409 "already exists"). | Inserts name their columns; tests updated. | 57/57 suite |
+| **Bulk migration** needed a safe path for the 11 episodes. | `records.import`: validate all, upsert by natural key, idempotent, duplicate ids inside a payload collapse to the last, quota checked. | `ultimate-episodes.test.mjs` › *records.import* |
+
 ## Controls that were already in place and re-verified
 
 - **Tenant isolation**: every v1 query is scoped by a server-derived `user_id`; cross-account

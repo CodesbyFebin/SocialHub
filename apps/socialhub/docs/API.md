@@ -33,6 +33,20 @@ A request without the required scope returns `403 insufficient_scope`.
 `Origin` and `X-SocialHub-Request: 1`; bearer requests skip that check so
 server-to-server clients work.
 
+## Account & sign-in (session routes)
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/auth/register` · `/auth/login` | Create account / sign in. With MFA on, login returns `{mfa_required, challenge}` and **no cookie** |
+| POST | `/auth/login/mfa` | `{challenge, code}` → session (TOTP or unused recovery code) |
+| GET/POST | `/auth/mfa` · `/auth/mfa/setup` · `/auth/mfa/enable` · `/auth/mfa/disable` | TOTP enrolment (secret + `otpauth://`), activation with a code → 8 recovery codes, disable with a code |
+| POST | `/auth/email/verify/request` · `/auth/email/verify` | Email verification link (24 h, single use) |
+| POST | `/auth/password/forgot` · `/auth/password/reset` | Password recovery. `forgot` always answers `{ok:true}`; reset kills every session |
+| GET | `/auth/email` · `/auth/me` | `verified`, `emailVerified`, `mfaEnabled` |
+
+Mail is delivered through `MAIL_WEBHOOK_URL` (POST `{to, subject, text}`). Without it,
+production answers `503` rather than pretending to send; in dev the link is logged.
+
 ## Errors
 
 ```json
