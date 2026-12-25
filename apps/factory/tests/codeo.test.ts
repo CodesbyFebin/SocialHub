@@ -4,7 +4,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createApp} from '../server/app.ts';
-import {parseRepository,normalizeRepository,repositoryProgram,storyboardSrt} from '../server/codeo.ts';
+import {parseRepository,normalizeRepository,repositoryProgram,storyboardSrt,githubJson,RepositoryError} from '../server/codeo.ts';
 import {compileSceneMedia,sceneProgram} from '../server/code2video.ts';
 import {command,render,hash} from '../server/media.ts';
 
@@ -66,4 +66,42 @@ test('CODEO project API: signed-in owner, strict inputs, revision, exports and r
   assert.equal((await req('DELETE','/api/codeo/projects/'+p.id,undefined,a)).statusCode,200);
   assert.deepEqual((await req('GET','/api/codeo/projects',undefined,a)).json(),[]);
  }finally{await app.close();await rm(dir,{recursive:true,force:true})}
+});
+
+test('GitHub client: token auth, 429/403 backoff with Retry-After, and honest external classification',async()=>{
+ const ok=(body:unknown,status=200,headers:Record<string,string>={})=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json',...headers}});
+ const calls:{url:string;headers:Record<string,string>}[]=[];
+ const seq=(responses:Response[])=>(async(url:unknown,init:any)=>{calls.push({url:String(url),headers:init.headers});const next=responses.shift();if(!next)throw new Error('unexpected extra request');return next;}) as unknown as typeof fetch;
+
+ // 1) rate-limited once, then succeeds: the token is attached and Retry-After is honoured
+ const waits:number[]=[];
+ const data=await githubJson('/repos/a/b',{token:'t0ken',fetch:seq([ok({message:'slow down'},429,{'retry-after':'2'}),ok({id:1})]),sleep:async(ms:number)=>{waits.push(ms);}});
+ assert.deepEqual(data,{id:1});
+ assert.equal(calls.length,2);
+ assert.equal(calls[0].url,'https://api.github.com/repos/a/b');
+ assert.equal(calls[0].headers.authorization,'Bearer t0ken');
+ assert.ok(waits[0]>=1900&&waits[0]<=2000,'Retry-After 2s is honoured, got '+waits[0]);
+
+ // 2) quota exhausted: three attempts, then an EXTERNAL error that never echoes the token
+ await assert.rejects(
+  ()=>githubJson('/repos/a/b',{token:'t0ken',baseDelayMs:1,fetch:seq([ok({},429),ok({},429),ok({},429)]),sleep:async()=>{}}),
+  (e:any)=>e instanceof RepositoryError&&e.status===429&&e.external===true&&/GITHUB_TOKEN/.test(e.message)&&!/t0ken/.test(e.message)
+ );
+
+ // 3) 403 with x-ratelimit-remaining:0 is a rate limit too (secondary limits)
+ await assert.rejects(
+  ()=>githubJson('/repos/a/b',{token:'',maxAttempts:2,fetch:seq([ok({},403,{'x-ratelimit-remaining':'0','x-ratelimit-reset':String(Math.floor(Date.now()/1000)+30)}),ok({},403,{'x-ratelimit-remaining':'0'})]),sleep:async()=>{}}),
+  (e:any)=>e instanceof RepositoryError&&e.status===429&&e.external===true
+ );
+
+ // 4) no token configured: no Authorization header is sent
+ calls.length=0;
+ await githubJson('/repos/a/b',{token:'',fetch:seq([ok({id:2})])});
+ assert.equal(calls[0].headers.authorization,undefined);
+
+ // 5) 404 is a product-level answer, not an external outage
+ await assert.rejects(
+  ()=>githubJson('/repos/a/b',{token:'',fetch:seq([ok({message:'Not Found'},404)])}),
+  (e:any)=>e instanceof RepositoryError&&e.status===404&&e.external===false
+ );
 });

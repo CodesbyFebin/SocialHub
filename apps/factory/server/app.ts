@@ -133,7 +133,7 @@ export async function createApp(config:Config){
       const source=await scanPublicRepository(data.url);
       if(projectCount(uid)>=50)return reply.code(409).send({error:'CODEO project limit reached.'});
       return reply.code(201).send(insertProject(uid,repositoryProgram(source,data.ratio,data.duration),source));
-    }catch(e){return reply.code(e instanceof RepositoryError?e.status:502).send({error:e instanceof RepositoryError?e.message:'Unable to verify repository scan.'});}
+    }catch(e){const known=e instanceof RepositoryError;return reply.code(known?e.status:502).send({error:known?e.message:'Unable to verify repository scan.',...(known&&e.external?{external:true}:{})});}
     finally{scanning=false;}
   });
   app.put('/api/codeo/projects/:id',async(req,reply)=>{

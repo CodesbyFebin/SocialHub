@@ -61,13 +61,22 @@ try {
 }
 ```
 
-Webhook receiver (framework-agnostic):
+Webhook receiver (framework-agnostic), with replay protection:
 
 ```ts
-if (!(await verifyWebhook({payload: rawBody, signature: req.headers['x-socialhub-signature'], secret}))) {
-  return res.status(400).end();
-}
-const event = JSON.parse(rawBody); // {id, type, created_at, data}
+import {verifyWebhook, createReplayGuard} from '@socialhub/sdk';
+
+const replay = createReplayGuard({toleranceSeconds: 300}); // one guard per process
+
+app.post('/hook', async (req, res) => {
+  const raw = req.rawBody;
+  const signature = req.headers['x-socialhub-signature'];
+  const deliveryId = req.headers['x-socialhub-delivery'];
+  if (!(await verifyWebhook({payload: raw, signature, secret}))) return res.sendStatus(400);
+  if (!replay.check({deliveryId, timestamp: Number(String(signature).match(/t=(\d+)/)?.[1])})) return res.sendStatus(409);
+  const event = JSON.parse(raw); // {id, type, created_at, data}
+  res.sendStatus(204);
+});
 ```
 
 ## Python
@@ -89,16 +98,23 @@ overview = hub.analytics.overview()
 print(overview.deliveries.successRate)
 ```
 
-Webhook receiver (Flask example):
+Webhook receiver (Flask example), with replay protection:
 
 ```python
 from socialhub import webhooks
+from socialhub.webhooks import ReplayGuard
+
+guard = ReplayGuard(tolerance_seconds=300)
 
 @app.post("/socialhub/hook")
 def hook():
     raw = request.get_data()
-    if not webhooks.verify(raw, request.headers.get("X-SocialHub-Signature"), SECRET):
+    signature = request.headers.get("X-SocialHub-Signature")
+    if not webhooks.verify(raw, signature, SECRET):
         return "", 400
+    timestamp = int(signature.split(",")[0].split("=")[1])
+    if not guard.check(request.headers.get("X-SocialHub-Delivery"), timestamp):
+        return "", 409
     event = webhooks.parse(raw)
     ...
     return "", 204

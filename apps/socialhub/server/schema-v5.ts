@@ -48,6 +48,7 @@ export function migrateV5(db: DatabaseSync) {
     next_attempt_at INTEGER,
     lease_until INTEGER,
     worker TEXT,
+    lease_token TEXT,
     provider_post_id TEXT,
     provider_url TEXT,
     receipt_json TEXT,
@@ -149,4 +150,9 @@ export function migrateV5(db: DatabaseSync) {
 
   PRAGMA user_version=${SCHEMA_VERSION};
   `);
+  // Additive migration for databases created by v5.0 (before lease tokens).
+  const columns = db.prepare('PRAGMA table_info(post_targets)').all() as Array<{name: string}>;
+  if (!columns.some((c) => c.name === 'lease_token')) {
+    db.exec('ALTER TABLE post_targets ADD COLUMN lease_token TEXT');
+  }
 }

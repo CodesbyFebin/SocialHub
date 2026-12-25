@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import time
+from collections import OrderedDict
 from typing import Any, Dict, Optional, Union
 
 
@@ -55,3 +56,40 @@ def parse(payload: Union[str, bytes]) -> Dict[str, Any]:
     if not isinstance(data, dict) or "type" not in data:
         raise ValueError("Not a SocialHub webhook payload")
     return data
+
+
+class ReplayGuard:
+    """Remembers delivery ids for a window so a replayed webhook is accepted once.
+
+    The signature proves the request is authentic and fresh; this adds single-use
+    semantics on top. Keep the guard for at least ``tolerance_seconds``.
+    """
+
+    def __init__(self, tolerance_seconds: int = 300, max_entries: int = 10_000, now=None) -> None:
+        self._tolerance = tolerance_seconds
+        self._max = max_entries
+        self._now = now or time.time
+        self._seen: "OrderedDict[str, float]" = OrderedDict()
+
+    def _prune(self) -> None:
+        cutoff = self._now() - self._tolerance
+        while self._seen:
+            delivery_id, at = next(iter(self._seen.items()))
+            if at >= cutoff:
+                break
+            self._seen.popitem(last=False)
+
+    def check(self, delivery_id: Optional[str], timestamp: float) -> bool:
+        """True the first time a delivery id is seen inside the window, False on replay."""
+        if not delivery_id:
+            return False
+        self._prune()
+        if delivery_id in self._seen:
+            return False
+        while len(self._seen) >= self._max:
+            self._seen.popitem(last=False)
+        self._seen[delivery_id] = float(timestamp)
+        return True
+
+    def __len__(self) -> int:
+        return len(self._seen)

@@ -1,4 +1,6 @@
 import {createHmac, randomBytes, randomUUID, timingSafeEqual} from 'node:crypto';
+import {lookup as dnsLookup} from 'node:dns/promises';
+import {request as httpsRequest} from 'node:https';
 import type {DatabaseSync} from 'node:sqlite';
 import type {DomainEvent, EventBus} from './events.ts';
 import type {Vault} from './connections.ts';
@@ -42,24 +44,91 @@ export interface WebhookOptions {
   maxAttempts?: number;
   backoffBaseMs?: number;
   timeoutMs?: number;
+  /** Injectable DNS resolver (tests). Defaults to dns.promises.lookup. */
+  lookup?: (hostname: string, options: {all: true}) => Promise<Array<{address: string; family: number}>>;
 }
 
 const PRIVATE_HOSTS = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1', '169.254.169.254', 'metadata.google.internal']);
 
+/** True for any address a server must never call: loopback, private, link-local, CGNAT, multicast, doc ranges. */
+export function isPrivateIp(address: string): boolean {
+  const host = address.toLowerCase().replace(/^\[|\]$/g, '');
+  const mapped = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(host);
+  if (mapped) return isPrivateIp(mapped[1]);
+  if (host === '::' || host === '::1') return true;
+  if (host.includes(':')) {
+    const first = host.split(':')[0];
+    const lead = parseInt(first.padStart(4, '0').slice(0, 4), 16);
+    if (Number.isFinite(lead)) {
+      if ((lead & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+      if ((lead & 0xffc0) === 0xfe80) return true; // fe80::/10 link local
+      if ((lead & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    }
+    return false;
+  }
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!v4) return false;
+  const [a, b, c] = [Number(v4[1]), Number(v4[2]), Number(v4[3])];
+  if ([a, b, c, Number(v4[4])].some((n) => n > 255)) return true;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true; // link local + cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a >= 224) return true; // multicast + reserved + broadcast
+  if (a === 192 && b === 0 && c === 0) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  return false;
+}
+
 export function isPrivateAddress(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (PRIVATE_HOSTS.has(host)) return true;
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
-    if (a === 10 || a === 127 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    return false;
-  }
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')) return isPrivateIp(host);
   return host.endsWith('.local') || host.endsWith('.internal');
+}
+
+export interface ResolvedHost {address: string; family: number}
+
+/**
+ * Resolves a webhook hostname and refuses it if ANY answer is a private address.
+ * Checking the name is not enough: a public DNS record can point at 10.0.0.1.
+ * The caller then connects to the returned address (IP pinning), so a second
+ * resolution between the check and the request cannot swap in a private target.
+ */
+export async function resolvePublicHost(hostname: string, lookup: WebhookOptions['lookup'] = dnsLookup): Promise<ResolvedHost> {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')) {
+    if (isPrivateIp(host)) throw new ProviderError(400, 'Webhook host resolves to a private address', {code: 'validation'});
+    return {address: host, family: host.includes(':') ? 6 : 4};
+  }
+  const answers = (await lookup(host, {all: true})) as ResolvedHost[];
+  if (!answers?.length) throw new ProviderError(400, 'Webhook host did not resolve', {code: 'validation'});
+  for (const answer of answers) {
+    if (isPrivateIp(answer.address)) throw new ProviderError(400, 'Webhook host resolves to a private address', {code: 'validation'});
+  }
+  return answers[0];
+}
+
+/** HTTPS POST to a pinned address: SNI and Host still come from the URL, the socket goes to `address`. */
+export function httpsPostPinned(url: string, options: {address: string; family: number; headers: Record<string, string>; body: string; timeoutMs: number}): Promise<{status: number; text: string; headers: Record<string, string | string[] | undefined>}> {
+  return new Promise((resolve, reject) => {
+    const request = httpsRequest(url, {
+      method: 'POST',
+      headers: {...options.headers, 'content-length': Buffer.byteLength(options.body)},
+      lookup: (_hostname, _opts, callback) => callback(null, options.address, options.family),
+      timeout: options.timeoutMs,
+    }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on('data', (chunk) => chunks.push(chunk as Buffer));
+      response.on('end', () => resolve({status: response.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8'), headers: response.headers}));
+    });
+    request.on('timeout', () => request.destroy(new Error('webhook timed out')));
+    request.on('error', reject);
+    request.end(options.body);
+  });
 }
 
 /** Stripe-style signature: t=<unix>,v1=<hmac-sha256(secret, "t.body")>. */
@@ -142,7 +211,10 @@ export class WebhookService {
     if (!row) throw new ProviderError(404, 'Webhook endpoint not found', {code: 'not_found'});
     if (patch.url) {
       const parsed = new URL(patch.url);
-      if (isPrivateAddress(parsed.hostname) && this.opts.env.NODE_ENV === 'production') throw new ProviderError(400, 'Webhook URLs may not point at private addresses', {code: 'validation'});
+      if (!['https:', 'http:'].includes(parsed.protocol)) throw new ProviderError(400, 'Webhook URLs must be http(s)', {code: 'validation'});
+      const dev = this.opts.env.NODE_ENV !== 'production';
+      if (parsed.protocol === 'http:' && !dev && !isPrivateAddress(parsed.hostname)) throw new ProviderError(400, 'Webhook URLs must use https in production', {code: 'validation'});
+      if (isPrivateAddress(parsed.hostname) && !dev) throw new ProviderError(400, 'Webhook URLs may not point at private addresses', {code: 'validation'});
     }
     this.opts.db
       .prepare('UPDATE webhook_endpoints SET url=?,events=?,active=?,description=?,updated_at=?,disabled_reason=NULL WHERE id=? AND user_id=?')
@@ -219,35 +291,45 @@ export class WebhookService {
       this.opts.db.prepare("UPDATE webhook_deliveries SET status='delivering',attempts=? WHERE id=?").run(attempts, delivery.id);
       const timestamp = Math.floor(now / 1000);
       const signature = signWebhook(this.secret(endpoint), timestamp, delivery.payload);
+      const headers = {
+        'content-type': 'application/json',
+        'user-agent': 'SocialHub-Webhooks/5.0',
+        'x-socialhub-event': delivery.event,
+        'x-socialhub-delivery': delivery.id,
+        'x-socialhub-signature': signature,
+      };
       let status = 0;
       let error: string | null = null;
       let retryAfter: number | undefined;
       try {
-        const res = await this.fetchImpl(endpoint.url, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'user-agent': 'SocialHub-Webhooks/5.0',
-            'x-socialhub-event': delivery.event,
-            'x-socialhub-delivery': delivery.id,
-            'x-socialhub-signature': signature,
-          },
-          body: delivery.payload,
-          redirect: 'error',
-          signal: AbortSignal.timeout(this.opts.timeoutMs ?? 10_000),
-        });
-        status = res.status;
-        if (!res.ok) {
-          const text = await res.text().catch(() => '');
-          error = `HTTP ${res.status} ${text.slice(0, 200)}`.trim();
-          const header = res.headers.get('retry-after');
-          if (header) {
-            const seconds = Number(header);
-            retryAfter = Number.isFinite(seconds) ? seconds * 1000 : undefined;
+        const production = this.opts.env.NODE_ENV === 'production';
+        if (production) {
+          // Resolve, refuse private answers, then pin the socket to the checked address.
+          const resolved = await resolvePublicHost(new URL(endpoint.url).hostname, this.opts.lookup);
+          const res = await httpsPostPinned(endpoint.url, {address: resolved.address, family: resolved.family, headers, body: delivery.payload, timeoutMs: this.opts.timeoutMs ?? 10_000});
+          status = res.status;
+          if (status < 200 || status >= 300) {
+            error = `HTTP ${status} ${res.text.slice(0, 200)}`.trim();
+            const header = res.headers['retry-after'];
+            const seconds = Number(Array.isArray(header) ? header[0] : header);
+            if (Number.isFinite(seconds)) retryAfter = seconds * 1000;
+          }
+        } else {
+          const res = await this.fetchImpl(endpoint.url, {method: 'POST', headers, body: delivery.payload, redirect: 'error', signal: AbortSignal.timeout(this.opts.timeoutMs ?? 10_000)});
+          status = res.status;
+          if (!res.ok) {
+            const text = await res.text().catch(() => '');
+            error = `HTTP ${res.status} ${text.slice(0, 200)}`.trim();
+            const header = res.headers.get('retry-after');
+            if (header) {
+              const seconds = Number(header);
+              retryAfter = Number.isFinite(seconds) ? seconds * 1000 : undefined;
+            }
           }
         }
       } catch (err) {
         error = err instanceof Error ? err.message.slice(0, 200) : 'delivery failed';
+        if (err instanceof ProviderError) status = 400; // blocked by the SSRF guard: not retryable
       }
 
       if (status >= 200 && status < 300) {

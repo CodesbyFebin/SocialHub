@@ -40,3 +40,25 @@ Environment: Node 22.20.0 (sandbox-provided), Python 3.12.16, Linux x86_64.
   Reddit, Discord, WhatsApp or Telegram. No provider credentials exist in this
   environment, and no app-review status was checked. Playwright coverage of the new
   Automation panel is not included.
+
+## v5.1 hardening verification (26 December 2026)
+
+Environment: Node 22.20.0, Python 3.12.16, Chromium (system Chrome) — same sandbox.
+
+- `npx tsc --noEmit` — clean.
+- `npm test` — **40/40** backend tests: 36 from v5.0 unchanged plus 4 in
+  `tests/hardening-v51.test.ts` (two-worker single-publish on a real SQLite file,
+  idempotency pruning, tick-token auth incl. constant-time compare, webhook update
+  URL rules).
+- `npx playwright test` — 4/4 (desktop + mobile).
+- `npm run build` — vite production bundle.
+- `packages/sdk-ts` — **8/8**; `packages/sdk-python` — **8/8** (new replay-guard test).
+- Root `tests/ultimate-episodes.test.mjs` — **1/1**: 11 episodes across all 7 channels
+  persisted once, idempotent re-save, no duplicates, tenant-isolated.
+- `apps/factory` — `tests/codeo.test.ts` **5/5** including the new GitHub client test
+  (token header, 429/403 backoff with Retry-After, EXTERNAL classification).
+  The FFmpeg-rendering factory tests could **not** run here: the sandbox has `ffmpeg`
+  but no `ffprobe` (`spawn ffprobe ENOENT`). They run in CI where `ffmpeg` is installed.
+- CI split: `ci.yml` no longer contains `github-live`; it lives in
+  `.github/workflows/external-integration.yml` (workflow_dispatch, nightly schedule,
+  PR label `external-integration`) with `GITHUB_TOKEN` passed as a read-only token.

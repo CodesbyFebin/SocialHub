@@ -61,3 +61,57 @@ export function parseWebhookEvent<T = Record<string, unknown>>(payload: string):
   if (typeof parsed?.type !== 'string') throw new Error('Not a SocialHub webhook payload');
   return parsed;
 }
+
+export interface ReplayGuardOptions {
+  /** How long a delivery id is remembered. Must be >= the signature tolerance. Default 300s. */
+  toleranceSeconds?: number;
+  /** Upper bound on remembered ids. Default 10,000. */
+  maxEntries?: number;
+  now?: () => number;
+}
+
+export interface ReplayGuard {
+  /** True the first time a delivery is seen inside the window; false on any replay. */
+  check(input: {deliveryId: string | null | undefined; timestamp: number}): boolean;
+  readonly size: number;
+}
+
+/**
+ * Replay protection for receivers.
+ *
+ * The signature already proves the request is authentic and fresh; this adds
+ * single-use semantics: the same `X-SocialHub-Delivery` id (or payload id) is
+ * accepted once. Keep the guard for at least the signature tolerance.
+ */
+export function createReplayGuard(options: ReplayGuardOptions = {}): ReplayGuard {
+  const toleranceMs = (options.toleranceSeconds ?? 300) * 1000;
+  const max = options.maxEntries ?? 10_000;
+  const now = options.now ?? Date.now;
+  const seen = new Map<string, number>();
+
+  const prune = () => {
+    const cutoff = now() - toleranceMs;
+    for (const [id, at] of seen) {
+      if (at < cutoff) seen.delete(id);
+      else break; // Map preserves insertion order: everything after is newer
+    }
+  };
+
+  return {
+    check({deliveryId, timestamp}) {
+      if (!deliveryId) return false;
+      prune();
+      if (seen.has(deliveryId)) return false;
+      while (seen.size >= max) {
+        const oldest = seen.keys().next().value as string | undefined;
+        if (oldest === undefined) break;
+        seen.delete(oldest);
+      }
+      seen.set(deliveryId, timestamp * 1000);
+      return true;
+    },
+    get size() {
+      return seen.size;
+    },
+  };
+}

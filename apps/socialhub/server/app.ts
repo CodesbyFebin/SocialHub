@@ -87,7 +87,10 @@ export async function createApp(opts:{env?:NodeJS.ProcessEnv;dbPath?:string;key?
  app.addHook('onRequest',async(req,reply)=>{
   if(req.url.startsWith('/api/')){
    reply.header('Cache-Control','no-store').header('X-Robots-Tag','noindex, nofollow');
-   const bearerRequest=typeof req.headers.authorization==='string'&&req.headers.authorization.toLowerCase().startsWith('bearer ');
+   // Non-browser callers authenticate with a bearer key or the tick token; neither
+   // carries an Origin header, and neither relies on ambient cookie auth (so CSRF
+   // does not apply). Cookie-authenticated writes still require Origin + header.
+   const bearerRequest=(typeof req.headers.authorization==='string'&&req.headers.authorization.toLowerCase().startsWith('bearer '))||typeof req.headers['x-socialhub-tick']==='string';
    if(!['GET','HEAD','OPTIONS'].includes(req.method)&&!bearerRequest){
     const allowed=new Set([origin,...(!production?['http://127.0.0.1:5173','http://localhost:5173','http://127.0.0.1:3000']:[])]);
     if(req.headers['x-socialhub-request']!=='1'||!req.headers.origin||!allowed.has(req.headers.origin))return reply.code(403).send({error:'Origin or request verification failed'});

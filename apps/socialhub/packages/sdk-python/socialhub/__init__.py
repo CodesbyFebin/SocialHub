@@ -2,6 +2,7 @@
 
 from . import webhooks
 from .client import AttrDict, SocialHub
+from .webhooks import ReplayGuard
 from .errors import (
     AuthenticationError,
     NetworkError,
@@ -18,6 +19,7 @@ __all__ = [
     "SocialHub",
     "AttrDict",
     "webhooks",
+    "ReplayGuard",
     "SocialHubError",
     "AuthenticationError",
     "PermissionDeniedError",

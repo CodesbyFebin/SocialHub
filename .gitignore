@@ -12,3 +12,7 @@
 **/dist-offline/
 verification/
 !.env.shared.example
+
+# Python bytecode
+**/__pycache__/
+*.pyc
