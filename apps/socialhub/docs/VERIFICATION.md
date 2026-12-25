@@ -62,3 +62,20 @@ Environment: Node 22.20.0, Python 3.12.16, Chromium (system Chrome) — same san
 - CI split: `ci.yml` no longer contains `github-live`; it lives in
   `.github/workflows/external-integration.yml` (workflow_dispatch, nightly schedule,
   PR label `external-integration`) with `GITHUB_TOKEN` passed as a read-only token.
+
+## v6.0 MAX verification (26 December 2026)
+
+Environment: Node 22.20.0, Python 3.12.16, Chromium (system Chrome), FFmpeg static build.
+
+- `npx tsc --noEmit` — clean.
+- `npm test` — **52/52**: the 43 from v5.1 plus `tests/mfa.test.ts` (3) and
+  `tests/voice.test.ts` (6).
+- Playwright — 4/4 (unchanged UI).
+- `npm run build` — bundle built.
+- SDKs — 8/8 TS, 8/8 Python.
+- New in 6.0: RFC 6238 TOTP vectors; MFA setup → enable → challenge → recovery code →
+  disable end to end; challenge attempt budget; Sarvam TTS/STT contract tests against a
+  mock provider (header, body, multipart, decoded audio, 402/429/503 mapping);
+  `voice:use` scope enforcement.
+- **Not verified:** any live Sarvam call (no `SARVAM_API_KEY` here), and the browser
+  flow for MFA (API-tested only — no UI yet).

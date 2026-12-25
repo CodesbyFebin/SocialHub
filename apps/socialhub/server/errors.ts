@@ -9,6 +9,7 @@ export type ProviderErrorCode =
   | 'network'
   | 'ambiguous'
   | 'not_configured'
+  | 'quota'
   | 'unsupported';
 
 export interface ProviderErrorInit {

@@ -12,6 +12,7 @@ export const SCOPES = [
   'webhooks:manage',
   'keys:manage',
   'analytics:read',
+  'voice:use',
 ] as const;
 
 export type Scope = (typeof SCOPES)[number];

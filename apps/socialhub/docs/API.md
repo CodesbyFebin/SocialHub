@@ -24,7 +24,7 @@ stored. Scopes:
 
 ```
 posts:read  posts:write  publish  connections:read  connections:write
-media:write  webhooks:manage  keys:manage  analytics:read
+media:write  webhooks:manage  keys:manage  analytics:read  voice:use
 ```
 
 A request without the required scope returns `403 insufficient_scope`.
@@ -102,6 +102,22 @@ Platforms: `Instagram, YouTube, Facebook, Twitter, Telegram, TikTok, LinkedIn, P
 | POST | `/media` | `{"mime":"image/png","data":"<base64>"}` → `{id,url}` |
 | GET | `/media/{id}` | Authenticated download |
 | GET | `/media/public/{token}` | HMAC-signed, 15-minute link for URL-pull platforms |
+
+### Voice (Sarvam speech)
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/voice` | Whether `SARVAM_API_KEY` is set, languages, limits, models |
+| POST | `/voice/speech` | Text → speech (Bulbul, `ml-IN` default, ≤ 2500 chars) → base64 audio |
+| POST | `/voice/transcribe` | Speech → text (Saaras `saaras:v4`, ≤ 30 s audio) |
+
+Scope `voice:use`. Errors: `402` quota exhausted, `429` rate limited, `503 not_configured`
+when the key is missing. `SARVAM_API_BASE` overrides the endpoint (tests/proxy).
+
+```bash
+curl -X POST $ORIGIN/api/v1/voice/speech -H "Authorization: Bearer $KEY" \
+  -H 'content-type: application/json' -d '{"text":"നമസ്കാരം","pace":0.95}'
+```
 
 ### Webhooks, keys, analytics
 

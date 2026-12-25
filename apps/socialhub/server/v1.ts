@@ -13,6 +13,7 @@ import type {WebhookService} from './webhooks.ts';
 import type {EventBus} from './events.ts';
 import type {MediaService} from './media.ts';
 import type {ProviderContext} from './providers/index.ts';
+import {SARVAM_LANGUAGES, SARVAM_MAX_TTS_CHARS, SARVAM_STT_MODELS, SARVAM_TTS_MODELS, type SarvamSpeech} from './sarvam.ts';
 import {ALLOWED_MEDIA, validMedia} from './media.ts';
 
 export interface V1Deps {
@@ -29,6 +30,8 @@ export interface V1Deps {
   media: MediaService;
   /** Provider transport context (shared with the queue and OAuth engine). */
   ctx: ProviderContext;
+  /** Sarvam speech (Bulbul TTS / Saaras STT). Credential-gated. */
+  voice: SarvamSpeech;
   /** Returns the signed-in user, or null. */
   sessionUser: (req: FastifyRequest) => {id: string; email: string; name: string} | null;
   sessionToken: (req: FastifyRequest) => string | undefined;
@@ -190,7 +193,7 @@ export async function attachV1(app: FastifyInstance, deps: V1Deps): Promise<V1Ha
       const requestId = (req.id as string) ?? randomUUID();
       if (err instanceof ApiError) return reply.code(err.statusCode).send({error: {code: err.code, message: err.message, details: err.details, request_id: requestId}});
       if (err instanceof ProviderError) {
-        const status = err.status >= 400 && err.status < 500 ? err.status : 502;
+        const status = err.status >= 400 && err.status < 500 ? err.status : err.status === 503 ? 503 : 502;
         return reply.code(status).send({error: {code: err.code, message: err.message, request_id: requestId}});
       }
       if (err?.statusCode === 429) return reply.code(429).send({error: {code: 'rate_limited', message: 'Too many requests', request_id: requestId}});
@@ -619,6 +622,50 @@ export async function attachV1(app: FastifyInstance, deps: V1Deps): Promise<V1Ha
       const actor = requireActor(req, 'keys:manage');
       if (!deps.keys.revoke(actor.userId, (req.params as {id: string}).id)) throw notFound('API key not found');
       return {revoked: true};
+    });
+
+    // ------------------------------------------------------------- voice
+    v1.get('/voice', async (req) => {
+      requireActor(req, 'voice:use');
+      return {
+        configured: deps.voice.configured,
+        languages: [...SARVAM_LANGUAGES],
+        limits: {maxChars: SARVAM_MAX_TTS_CHARS, maxAudioBytes: 8 * 1024 * 1024},
+        models: {tts: [...SARVAM_TTS_MODELS], stt: [...SARVAM_STT_MODELS]},
+      };
+    });
+
+    v1.post('/voice/speech', {bodyLimit: 64_000, config: {rateLimit: {max: 20, timeWindow: '1 minute'}}}, async (req, reply) => {
+      requireActor(req, 'voice:use');
+      const body = parse(
+        z.object({
+          text: z.string().min(1).max(SARVAM_MAX_TTS_CHARS),
+          languageCode: z.enum(SARVAM_LANGUAGES).optional(),
+          speaker: z.string().max(60).optional(),
+          pace: z.number().min(0.5).max(2).optional(),
+          pitch: z.number().min(-0.5).max(0.5).optional(),
+          codec: z.enum(['mp3', 'wav']).optional(),
+        }).strict(),
+        req.body,
+      );
+      const out = await deps.voice.tts(body);
+      return reply.code(201).send({audio: out.audio.toString('base64'), mime: out.mime, request_id: out.requestId, language_code: body.languageCode ?? 'ml-IN'});
+    });
+
+    v1.post('/voice/transcribe', {bodyLimit: 12_000_000, config: {rateLimit: {max: 20, timeWindow: '1 minute'}}}, async (req) => {
+      requireActor(req, 'voice:use');
+      const body = parse(
+        z.object({
+          audio: z.string().max(11_200_000).regex(/^[A-Za-z0-9+/]+={0,2}$/),
+          mime: z.enum(['audio/wav', 'audio/mpeg', 'audio/webm', 'audio/ogg', 'audio/mp4', 'audio/x-m4a', 'audio/flac']),
+          filename: z.string().max(120).optional(),
+          languageCode: z.enum(SARVAM_LANGUAGES).optional(),
+          mode: z.enum(['transcribe', 'translate', 'verbatim', 'translit', 'codemix']).optional(),
+        }).strict(),
+        req.body,
+      );
+      const out = await deps.voice.stt({audio: Buffer.from(body.audio, 'base64'), mime: body.mime, filename: body.filename, languageCode: body.languageCode, mode: body.mode});
+      return {transcript: out.transcript, language_code: out.languageCode, request_id: out.requestId};
     });
 
     // ------------------------------------------------------------- cron

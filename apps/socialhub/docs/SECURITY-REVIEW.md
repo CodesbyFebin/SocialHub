@@ -23,6 +23,21 @@ tests that try to break each guarantee.
 | 7 | **High** | **Queue fencing.** The lease was identified only by worker id + timestamp. A worker whose lease expired, was recovered and re-claimed by another worker could still write its late result over the new owner's state. | Every claim now mints a random `lease_token`. All terminal writes (published / failed / retrying / unknown) are fenced on `lease_token = <mine> OR (status='unknown' AND lease_token IS NULL)`; a stale worker gets `stale: true`, its attempt is logged as `stale`, and an event `publish.stale` is emitted. Tokens are cleared on success, retry, cancel and lease recovery. Additive `ALTER TABLE` migration for existing databases. | `hardening-v51.test.ts` › *queue fencing: a worker that lost its lease cannot overwrite the worker that took over* |
 | 8 | **High** | **SSRF by DNS.** The webhook guard checked the hostname string, not what it resolves to. `hooks.attacker.example` → `10.0.0.7` passed and the server would POST there. | In production each delivery now resolves the host (`dns.promises.lookup`), refuses if **any** answer is private/loopback/link-local/CGNAT/multicast/doc-range (IPv4 and IPv6, incl. `::ffff:` mapped), then connects to the **checked address** with an IP-pinned `https.request` (SNI/Host still from the URL, socket to the resolved IP). Redirects were already refused. Failure is permanent (delivery `dead`), not retried. | `hardening-v51.test.ts` › *SSRF guard: every private … range is refused* and *a public hostname that resolves to a private address is refused before any request* |
 
+## v6.0 — multi-factor authentication (same branch)
+
+- TOTP (RFC 6238, SHA-1, 6 digits, 30 s, ±1 step) implemented on `node:crypto` with no
+  dependency; the RFC test vectors are asserted in `tests/mfa.test.ts`.
+- Enrolment is two-step: `/api/auth/mfa/setup` stores a **pending** secret (encrypted
+  with the vault, AAD `user:mfa`), `/api/auth/mfa/enable` only activates it after a
+  valid code. 8 single-use recovery codes are issued once and stored as SHA-256 hashes.
+- Login: `/api/auth/login` verifies the password, then returns
+  `{mfa_required: true, challenge}` **without a session cookie**. The challenge is a
+  random token stored hashed, valid 5 minutes, with a 5-attempt budget; the session is
+  only created by `/api/auth/login/mfa` after a valid TOTP or unused recovery code.
+- Recovery codes are burned on use; disable requires a current code and deletes the
+  secret, codes and pending challenges.
+- `GET /api/auth/me` now reports `mfaEnabled`.
+
 ## Controls that were already in place and re-verified
 
 - **Tenant isolation**: every v1 query is scoped by a server-derived `user_id`; cross-account
