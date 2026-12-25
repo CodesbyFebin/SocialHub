@@ -22,6 +22,7 @@ export interface TargetRow {
   next_attempt_at: number | null;
   lease_until: number | null;
   worker: string | null;
+  lease_token: string | null;
   provider_post_id: string | null;
   provider_url: string | null;
   receipt_json: string | null;
@@ -71,6 +72,8 @@ export interface DeliveryOutcome {
   providerPostId?: string;
   url?: string;
   error?: string;
+  /** True when this worker's lease was no longer valid, so its result was discarded. */
+  stale?: boolean;
 }
 
 const DEFAULT_MAX_ATTEMPTS = 5;
@@ -179,21 +182,31 @@ export class PublishQueue {
     const stale = this.opts.db.prepare("SELECT * FROM post_targets WHERE status='publishing' AND lease_until<?").all(at) as unknown as TargetRow[];
     for (const row of stale) {
       this.opts.db
-        .prepare("UPDATE post_targets SET status='unknown',last_error='Worker stopped mid-delivery; check the platform before resending',last_error_code='lease_expired',lease_until=NULL,updated_at=? WHERE id=? AND status='publishing'")
+        .prepare("UPDATE post_targets SET status='unknown',last_error='Worker stopped mid-delivery; check the platform before resending',last_error_code='lease_expired',lease_until=NULL,lease_token=NULL,updated_at=? WHERE id=? AND status='publishing'")
         .run(at, row.id);
       this.opts.events.emit('publish.unknown', row.user_id, {platform: row.platform, targetId: row.id, postId: row.post_id, message: 'Delivery unconfirmed after a worker restart'});
     }
     return stale.length;
   }
 
-  private claim(row: TargetRow): boolean {
+  /**
+   * Claims a queued target and returns its fencing token.
+   * The conditional UPDATE is the atomic claim; the token is what makes the lease
+   * exclusive: every later write by this worker is fenced on it, so a worker whose
+   * lease expired and was re-claimed by someone else cannot write its stale result.
+   */
+  private claim(row: TargetRow): string | null {
     const at = this.now();
     const lease = at + (this.opts.leaseMs ?? DEFAULT_LEASE_MS);
+    const token = randomUUID();
     const result = this.opts.db
-      .prepare("UPDATE post_targets SET status='publishing',lease_until=?,worker=?,attempts=attempts+1,updated_at=? WHERE id=? AND status='queued'")
-      .run(lease, this.workerId, at, row.id);
-    return Boolean(result.changes);
+      .prepare("UPDATE post_targets SET status='publishing',lease_until=?,worker=?,lease_token=?,attempts=attempts+1,updated_at=? WHERE id=? AND status='queued'")
+      .run(lease, this.workerId, token, at, row.id);
+    return result.changes ? token : null;
   }
+
+  /** SQL predicate that only the current lease holder satisfies. */
+  private static readonly FENCE = "(lease_token=? OR (status='unknown' AND lease_token IS NULL))";
 
   private attemptId = () => randomUUID();
 
@@ -228,8 +241,9 @@ export class PublishQueue {
   }
 
   /** Delivers one claimed target. Exposed for tests and for manual "retry now". */
-  async deliver(targetId: string): Promise<DeliveryOutcome> {
+  async deliver(targetId: string, leaseToken?: string): Promise<DeliveryOutcome> {
     const row = this.get(targetId);
+    const fence = leaseToken ?? row?.lease_token ?? null;
     if (!row) return {targetId, status: 'failed', error: 'Target not found'};
     const post = this.opts.db.prepare('SELECT * FROM posts WHERE id=?').get(row.post_id) as unknown as PostRow | undefined;
     if (!post) {
@@ -269,12 +283,18 @@ export class PublishQueue {
 
       const result = await adapter.publish(token, {caption: post.caption, title: post.title ?? undefined, link: post.link ?? undefined, media, target}, this.opts.ctx);
       const at = this.now();
-      this.opts.db
+      const written = this.opts.db
         // Guarded by status: a worker that lost its lease (row already recovered to
         // 'unknown' or cancelled by the owner) still records its receipt, but it can
         // never overwrite a state that another actor moved on from.
-        .prepare("UPDATE post_targets SET status='published',provider_post_id=?,provider_url=?,receipt_json=?,lease_until=NULL,last_error=NULL,last_error_code=NULL,published_at=?,updated_at=? WHERE id=? AND status IN ('publishing','unknown')")
-        .run(result.providerPostId, result.url ?? null, JSON.stringify(result.receipt ?? {}), at, at, row.id);
+        .prepare(`UPDATE post_targets SET status='published',provider_post_id=?,provider_url=?,receipt_json=?,lease_until=NULL,lease_token=NULL,last_error=NULL,last_error_code=NULL,published_at=?,updated_at=? WHERE id=? AND status IN ('publishing','unknown') AND ${PublishQueue.FENCE}`)
+        .run(result.providerPostId, result.url ?? null, JSON.stringify(result.receipt ?? {}), at, at, row.id, fence);
+      if (!written.changes) {
+        // Another worker owns this target now: keep its state, record what happened.
+        this.finishAttempt(attemptId, 'stale', {httpStatus: 200, error: 'lease lost before the result was written', latencyMs: at - startedAt});
+        this.opts.events.emit('publish.stale', row.user_id, {platform: row.platform, postId: row.post_id, targetId: row.id, message: 'A stale worker finished after its lease was reassigned; its result was discarded'});
+        return {targetId: row.id, status: this.get(row.id)!.status, stale: true, providerPostId: result.providerPostId};
+      }
       this.finishAttempt(attemptId, 'published', {httpStatus: 200, latencyMs: at - startedAt});
       this.refreshPostStatus(row.post_id, row.user_id);
       this.opts.events.emit('publish.succeeded', row.user_id, {
@@ -292,8 +312,8 @@ export class PublishQueue {
       const latency = at - startedAt;
       if (err.ambiguous) {
         this.opts.db
-          .prepare("UPDATE post_targets SET status='unknown',last_error=?,last_error_code=?,lease_until=NULL,updated_at=? WHERE id=?")
-          .run(err.message.slice(0, 400), err.code, at, row.id);
+          .prepare(`UPDATE post_targets SET status='unknown',last_error=?,last_error_code=?,lease_until=NULL,updated_at=? WHERE id=? AND ${PublishQueue.FENCE}`)
+          .run(err.message.slice(0, 400), err.code, at, row.id, fence);
         this.finishAttempt(attemptId, 'unknown', {httpStatus: err.status, error: err.message, latencyMs: latency});
         this.refreshPostStatus(row.post_id, row.user_id);
         this.opts.events.emit('publish.unknown', row.user_id, {platform: row.platform, postId: row.post_id, targetId: row.id, message: err.message});
@@ -307,8 +327,8 @@ export class PublishQueue {
         const jitter = Math.floor(Math.random() * Math.max(base / 4, 1));
         const wait = Math.max(backoff + jitter, err.retryAfterMs ?? 0);
         this.opts.db
-          .prepare("UPDATE post_targets SET status='queued',next_attempt_at=?,last_error=?,last_error_code=?,lease_until=NULL,updated_at=? WHERE id=?")
-          .run(at + wait, err.message.slice(0, 400), err.code, at, row.id);
+          .prepare(`UPDATE post_targets SET status='queued',next_attempt_at=?,last_error=?,last_error_code=?,lease_until=NULL,lease_token=NULL,updated_at=? WHERE id=? AND ${PublishQueue.FENCE}`)
+          .run(at + wait, err.message.slice(0, 400), err.code, at, row.id, fence);
         this.finishAttempt(attemptId, 'retrying', {httpStatus: err.status, error: err.message, latencyMs: latency});
         this.refreshPostStatus(row.post_id, row.user_id);
         this.opts.events.emit('publish.retrying', row.user_id, {
@@ -323,8 +343,8 @@ export class PublishQueue {
       }
       const status: TargetStatus = err.code === 'unauthorized' || err.code === 'not_configured' ? 'blocked' : 'failed';
       this.opts.db
-        .prepare('UPDATE post_targets SET status=?,last_error=?,last_error_code=?,lease_until=NULL,updated_at=? WHERE id=?')
-        .run(status, err.message.slice(0, 400), err.code, at, row.id);
+        .prepare(`UPDATE post_targets SET status=?,last_error=?,last_error_code=?,lease_until=NULL,updated_at=? WHERE id=? AND ${PublishQueue.FENCE}`)
+        .run(status, err.message.slice(0, 400), err.code, at, row.id, fence);
       this.finishAttempt(attemptId, status, {httpStatus: err.status, error: err.message, latencyMs: latency});
       this.refreshPostStatus(row.post_id, row.user_id);
       this.opts.events.emit('publish.failed', row.user_id, {platform: row.platform, postId: row.post_id, targetId: row.id, message: err.message, code: err.code});
@@ -358,12 +378,13 @@ export class PublishQueue {
       )
       .all(at, limit) as unknown as TargetRow[];
 
-    const claimed: TargetRow[] = [];
+    const claimed: Array<{row: TargetRow; token: string}> = [];
     for (const row of due) {
       const perMinute = this.opts.ratePerMinute?.[row.platform] ?? DEFAULT_RATE;
       if (!this.limiter.take(row.platform, perMinute)) continue;
-      if (!this.claim(row)) continue;
-      claimed.push({...row, attempts: row.attempts + 1});
+      const token = this.claim(row);
+      if (!token) continue;
+      claimed.push({row: {...row, attempts: row.attempts + 1}, token});
     }
 
     const outcomes: DeliveryOutcome[] = [];
@@ -371,8 +392,8 @@ export class PublishQueue {
     let cursor = 0;
     const workers = Array.from({length: Math.min(concurrency, claimed.length)}, async () => {
       while (cursor < claimed.length) {
-        const row = claimed[cursor++];
-        outcomes.push(await this.deliver(row.id));
+        const {row, token} = claimed[cursor++];
+        outcomes.push(await this.deliver(row.id, token));
       }
     });
     await Promise.all(workers);
@@ -388,7 +409,7 @@ export class PublishQueue {
       throw new ProviderError(409, 'Delivery is unconfirmed. Check the platform, then retry with force to accept a duplicate risk', {code: 'validation'});
     }
     this.opts.db
-      .prepare("UPDATE post_targets SET status='queued',attempts=0,next_attempt_at=?,lease_until=NULL,last_error=NULL,last_error_code=NULL,updated_at=? WHERE id=?")
+      .prepare("UPDATE post_targets SET status='queued',attempts=0,next_attempt_at=?,lease_until=NULL,lease_token=NULL,last_error=NULL,last_error_code=NULL,updated_at=? WHERE id=?")
       .run(this.now(), this.now(), targetId);
     return this.get(targetId)!;
   }

@@ -10,7 +10,7 @@ import {EventBus} from '../server/events.ts';
 import {ConnectionService} from '../server/connections.ts';
 import {PublishQueue} from '../server/queue.ts';
 import {MediaService} from '../server/media.ts';
-import {WebhookService} from '../server/webhooks.ts';
+import {WebhookService, isPrivateIp, resolvePublicHost} from '../server/webhooks.ts';
 import {providerContext} from '../server/providers/index.ts';
 import {createApp} from '../server/app.ts';
 import {mockProvider} from './helpers/mock.ts';
@@ -122,4 +122,103 @@ test('webhook URL rules apply to updates too, not only creation', () => {
   assert.throws(() => service.update(userId, endpoint.id, {url: 'https://10.0.0.5/hook'}), /private addresses/);
   const ok = service.update(userId, endpoint.id, {url: 'https://hooks.example.com/v2'});
   assert.equal(ok.url, 'https://hooks.example.com/v2');
+});
+
+test('queue fencing: a worker that lost its lease cannot overwrite the worker that took over', async () => {
+  let sent = 0;
+  const routes: Record<string, () => {body: unknown}> = {};
+  routes['POST ' + SEND] = () => ({body: {ok: true, result: {message_id: 900 + ++sent, chat: {id: -1}}}});
+  const provider = await mockProvider(routes);
+
+  const db = openDb(':memory:');
+  const key = Buffer.alloc(32, 6);
+  const userId = seed(db);
+  const ctxA = providerContext({env: {NODE_ENV: 'test'}, fetch: ((url: any, init: any) => fetch(String(url).replace('https://api.telegram.org', provider.url), init)) as typeof fetch});
+
+  let releaseA: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { releaseA = resolve; });
+  const gatedFetch = (async (url: any, init: any) => {
+    await gate; // worker A hangs mid-delivery until we let it finish
+    return fetch(String(url).replace('https://api.telegram.org', provider.url), init);
+  }) as typeof fetch;
+
+  const connections = new ConnectionService(db, vault(key), ctxA);
+  connections.save(userId, 'Telegram', {id: '123456789', label: '@socialhub_bot'}, {access: TELEGRAM_TOKEN});
+  const postId = randomUUID();
+  db.prepare('INSERT INTO posts(id,user_id,caption,status,created_at,updated_at) VALUES(?,?,?,?,?,?)').run(postId, userId, 'Fencing test', 'draft', Date.now(), Date.now());
+
+  const makeQueue = (ctx: typeof ctxA) => new PublishQueue({db, connections: new ConnectionService(db, vault(key), ctx), events: new EventBus(db), ctx, loadMedia: () => undefined, publicMediaUrl: () => ''});
+  const workerA = makeQueue({...ctxA, fetch: gatedFetch});
+  const workerB = makeQueue(ctxA);
+  workerA.planTargets({userId, postId, platforms: ['Telegram'], targets: {Telegram: {chatId: '-1'}}});
+  const targetId = (db.prepare('SELECT id FROM post_targets WHERE post_id=?').get(postId) as any).id;
+
+  const tickA = workerA.tick(); // A claims the target, then blocks in the provider call
+  for (let i = 0; i < 50; i++) {
+    const row = db.prepare('SELECT status FROM post_targets WHERE id=?').get(targetId) as any;
+    if (row.status === 'publishing') break;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.equal((db.prepare('SELECT status FROM post_targets WHERE id=?').get(targetId) as any).status, 'publishing');
+
+  // A's lease expires while it is stuck; B recovers it, the owner force-retries and B publishes.
+  db.prepare('UPDATE post_targets SET lease_until=? WHERE id=?').run(Date.now() - 1, targetId);
+  const recovered = await workerB.tick();
+  assert.equal(recovered.claimed, 0, 'a recovered row is unknown, not re-queued automatically');
+  workerB.retry(targetId, {force: true});
+  const published = await workerB.tick();
+  assert.equal(published.outcomes[0].status, 'published');
+  const afterB = db.prepare('SELECT status,provider_post_id,lease_token FROM post_targets WHERE id=?').get(targetId) as any;
+  assert.equal(afterB.status, 'published');
+  assert.equal(afterB.provider_post_id, '901');
+  assert.equal(afterB.lease_token, null, 'the lease token is cleared on success');
+
+  // Now A finally gets its response: its write must be discarded, not applied.
+  releaseA();
+  const outcomeA = (await tickA).outcomes[0];
+  assert.equal(outcomeA.stale, true, 'the stale worker is told its result was discarded');
+  const finalRow = db.prepare('SELECT status,provider_post_id FROM post_targets WHERE id=?').get(targetId) as any;
+  assert.equal(finalRow.status, 'published');
+  assert.equal(finalRow.provider_post_id, '901', 'B\'s receipt is preserved, A\'s is not written');
+  const stale = db.prepare("SELECT count(*) AS n FROM publish_attempts WHERE target_id=? AND outcome='stale'").get(targetId) as any;
+  assert.equal(stale.n, 1, 'the discarded attempt is still recorded in the audit trail');
+  await provider.close();
+});
+
+test('SSRF guard: every private, loopback, link-local and metadata range is refused', () => {
+  for (const address of ['127.0.0.1', '10.0.0.5', '172.16.0.1', '172.31.255.255', '192.168.1.10', '169.254.169.254', '100.64.0.1', '0.0.0.0', '224.0.0.1', '255.255.255.255', '::1', '::', 'fc00::1', 'fd12:3456::1', 'fe80::1', 'ff02::1', '::ffff:127.0.0.1']) {
+    assert.equal(isPrivateIp(address), true, address + ' must be refused');
+  }
+  for (const address of ['8.8.8.8', '1.1.1.1', '203.0.114.1', '2606:4700:4700::1111']) {
+    assert.equal(isPrivateIp(address), false, address + ' must be allowed');
+  }
+});
+
+test('SSRF guard: a public hostname that resolves to a private address is refused before any request', async () => {
+  const lookup = async () => [{address: '10.0.0.7', family: 4}];
+  await assert.rejects(() => resolvePublicHost('hooks.example.com', lookup as any), /private address/);
+  const mixed = async () => [{address: '93.184.216.34', family: 4}, {address: '127.0.0.1', family: 4}];
+  await assert.rejects(() => resolvePublicHost('hooks.example.com', mixed as any), /private address/, 'one private answer is enough to refuse');
+  const publicOnly = async () => [{address: '93.184.216.34', family: 4}];
+  assert.deepEqual(await resolvePublicHost('hooks.example.com', publicOnly as any), {address: '93.184.216.34', family: 4});
+
+  const db = openDb(':memory:');
+  const key = Buffer.alloc(32, 7);
+  const events = new EventBus(db);
+  const userId = seed(db);
+  let fetched = 0;
+  const service = new WebhookService({
+    db, vault: vault(key), events, env: {NODE_ENV: 'production'},
+    fetch: (async () => { fetched += 1; throw new Error('must not be called'); }) as unknown as typeof fetch,
+    lookup: (async () => [{address: '10.0.0.7', family: 4}]) as any,
+  });
+  service.register({userId, url: 'https://hooks.example.com/socialhub', events: ['*']});
+  events.emit('publish.succeeded', userId, {platform: 'Telegram', message: 'x'});
+  const result = await service.deliverPending();
+  assert.equal(result.attempted, 1);
+  assert.equal(result.delivered, 0);
+  assert.equal(fetched, 0, 'the request must never be made to a host resolving private');
+  const delivery = db.prepare('SELECT status,last_error FROM webhook_deliveries').get() as any;
+  assert.equal(delivery.status, 'dead');
+  assert.match(delivery.last_error, /private address/);
 });

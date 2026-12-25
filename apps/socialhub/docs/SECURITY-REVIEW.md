@@ -16,6 +16,13 @@ tests that try to break each guarantee.
 | 5 | **Low** | The queue's final `UPDATE … SET status='published'` was unconditional on the row state. A worker that lost its lease (row already recovered to `unknown`, or cancelled by the owner) could still flip it to `published`. | The update is now `WHERE id=? AND status IN ('publishing','unknown')`; the receipt is still recorded, but a state another actor moved on from is never overwritten. | covered by the queue tests in `pipeline-v5.test.ts` |
 | 6 | **Low** | Webhook receivers had timestamp tolerance (5 min) but no single-use semantics: a captured delivery could be replayed inside the window. | `createReplayGuard()` in `@socialhub/sdk` and `ReplayGuard` in `socialhub-sdk`: remembers `X-SocialHub-Delivery` ids for the tolerance window, bounded size, oldest evicted first. | `sdk-ts` test *replay guard accepts a delivery once*; Python `test_replay_guard_accepts_once_and_expires` |
 
+## v6.0 additions (same branch, after the first review)
+
+| # | Severity | Finding | Fix | Test |
+|---|---|---|---|---|
+| 7 | **High** | **Queue fencing.** The lease was identified only by worker id + timestamp. A worker whose lease expired, was recovered and re-claimed by another worker could still write its late result over the new owner's state. | Every claim now mints a random `lease_token`. All terminal writes (published / failed / retrying / unknown) are fenced on `lease_token = <mine> OR (status='unknown' AND lease_token IS NULL)`; a stale worker gets `stale: true`, its attempt is logged as `stale`, and an event `publish.stale` is emitted. Tokens are cleared on success, retry, cancel and lease recovery. Additive `ALTER TABLE` migration for existing databases. | `hardening-v51.test.ts` › *queue fencing: a worker that lost its lease cannot overwrite the worker that took over* |
+| 8 | **High** | **SSRF by DNS.** The webhook guard checked the hostname string, not what it resolves to. `hooks.attacker.example` → `10.0.0.7` passed and the server would POST there. | In production each delivery now resolves the host (`dns.promises.lookup`), refuses if **any** answer is private/loopback/link-local/CGNAT/multicast/doc-range (IPv4 and IPv6, incl. `::ffff:` mapped), then connects to the **checked address** with an IP-pinned `https.request` (SNI/Host still from the URL, socket to the resolved IP). Redirects were already refused. Failure is permanent (delivery `dead`), not retried. | `hardening-v51.test.ts` › *SSRF guard: every private … range is refused* and *a public hostname that resolves to a private address is refused before any request* |
+
 ## Controls that were already in place and re-verified
 
 - **Tenant isolation**: every v1 query is scoped by a server-derived `user_id`; cross-account
@@ -42,9 +49,9 @@ tests that try to break each guarantee.
    same file; not a distributed queue. Multi-replica needs Postgres/SQS.
 2. **In-memory rate limiter.** Per-process token buckets; a multi-instance deployment
    multiplies the effective limit.
-3. **DNS-resolved private addresses.** The webhook guard inspects the hostname, not the
-   resolved IP. A public DNS name pointing at `10.0.0.1` would pass. Add resolution-time
-   checks or an egress proxy in production.
+3. **DNS rebinding.** Fixed for webhook delivery (resolve → check → pin). The dev/test
+   path (`NODE_ENV !== 'production'`) still uses `fetch` without pinning, because tests
+   talk to 127.0.0.1; production never takes that branch.
 4. **Idempotency race.** Two simultaneous requests with the same key can both miss the
    cache before either inserts. The PK prevents duplicate rows, not duplicate side effects.
    Use one worker or a unique insert-then-check if this matters.
