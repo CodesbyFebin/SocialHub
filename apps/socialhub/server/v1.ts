@@ -13,7 +13,8 @@ import type {WebhookService} from './webhooks.ts';
 import type {EventBus} from './events.ts';
 import type {MediaService} from './media.ts';
 import type {ProviderContext} from './providers/index.ts';
-import {SARVAM_LANGUAGES, SARVAM_MAX_TTS_CHARS, SARVAM_STT_MODELS, SARVAM_TTS_MODELS, type SarvamSpeech} from './sarvam.ts';
+import {SARVAM_LANGUAGES, SARVAM_MAX_TTS_CHARS, SARVAM_STT_MODELS, SARVAM_TTS_MODELS, toSrt, type SarvamSpeech} from './sarvam.ts';
+import {reviewPost} from './review.ts';
 import {ALLOWED_MEDIA, validMedia} from './media.ts';
 
 export interface V1Deps {
@@ -475,12 +476,25 @@ export async function attachV1(app: FastifyInstance, deps: V1Deps): Promise<V1Ha
       return postDto(getPost(actor.userId, row.id), targetsOf(row.id));
     });
 
+    v1.post('/posts/:id/preflight', async (req) => {
+      const actor = requireActor(req, 'posts:read');
+      const row = getPost(actor.userId, (req.params as {id: string}).id);
+      const list = targetsOf(row.id);
+      return reviewPost({caption: row.caption, mediaId: row.media_id, platforms: list.map((t) => t.platform), targets: Object.fromEntries(list.map((t) => [t.platform, JSON.parse(t.target_json || '{}')])), hasTitle: Boolean(row.title)});
+    });
+
     v1.post('/posts/:id/publish', async (req) => {
       const actor = requireActor(req, 'publish');
       const row = getPost(actor.userId, (req.params as {id: string}).id);
       if (row.status === 'published') throw conflict('This post is already published');
-      const body = parse(z.object({waitForResult: z.boolean().optional()}).strict().default({}), req.body ?? {});
+      const body = parse(z.object({waitForResult: z.boolean().optional(), autoApprove: z.boolean().optional()}).strict().default({}), req.body ?? {});
       const list = targetsOf(row.id).map((t) => t.platform) as Platform[];
+      if (body.autoApprove) {
+        const review = reviewPost({caption: row.caption, mediaId: row.media_id, platforms: list, targets: Object.fromEntries(targetsOf(row.id).map((t) => [t.platform, JSON.parse(t.target_json || '{}')])), hasTitle: Boolean(row.title)});
+        if (review.verdict !== 'approve') {
+          throw new ApiError(409, 'review_required', `The approval reviewer did not auto-approve this post (${review.verdict})`, review.findings);
+        }
+      }
       const targets = Object.fromEntries(targetsOf(row.id).map((t) => [t.platform, JSON.parse(t.target_json || '{}')])) as Record<string, Record<string, string>>;
       const problems = validatePlan({userId: actor.userId, caption: row.caption, platforms: list, mediaId: row.media_id, targets, requireConnection: true});
       if (problems.length) throw new ApiError(422, 'unpublishable', 'Some platforms cannot accept this post', problems);
@@ -666,6 +680,23 @@ export async function attachV1(app: FastifyInstance, deps: V1Deps): Promise<V1Ha
       );
       const out = await deps.voice.stt({audio: Buffer.from(body.audio, 'base64'), mime: body.mime, filename: body.filename, languageCode: body.languageCode, mode: body.mode});
       return {transcript: out.transcript, language_code: out.languageCode, request_id: out.requestId};
+    });
+
+    v1.post('/voice/subtitles', {bodyLimit: 12_000_000, config: {rateLimit: {max: 20, timeWindow: '1 minute'}}}, async (req) => {
+      requireActor(req, 'voice:use');
+      const body = parse(
+        z.object({
+          audio: z.string().max(11_200_000).regex(/^[A-Za-z0-9+/]+={0,2}$/),
+          mime: z.enum(['audio/wav', 'audio/mpeg', 'audio/webm', 'audio/ogg', 'audio/mp4', 'audio/x-m4a', 'audio/flac']),
+          filename: z.string().max(120).optional(),
+          languageCode: z.enum(SARVAM_LANGUAGES).optional(),
+          mode: z.enum(['transcribe', 'translate', 'verbatim', 'translit', 'codemix']).optional(),
+        }).strict(),
+        req.body,
+      );
+      const out = await deps.voice.stt({audio: Buffer.from(body.audio, 'base64'), mime: body.mime, filename: body.filename, languageCode: body.languageCode, mode: body.mode, timestamps: 'segment'});
+      if (!out.segments.length) throw new ApiError(422, 'no_timestamps', 'Sarvam returned no timestamped segments for this audio');
+      return {srt: toSrt(out.segments), segments: out.segments, language_code: out.languageCode, transcript: out.transcript};
     });
 
     // ------------------------------------------------------------- cron

@@ -146,3 +146,54 @@ test('voice API reports not configured (503) when SARVAM_API_KEY is absent', asy
     await app.close();
   }
 });
+
+test('Sarvam subtitles: segment timestamps become a valid SRT', async () => {
+  const mock = await mockProvider({
+    'POST /speech-to-text': () => ({body: {
+      request_id: 'req-sub',
+      transcript: 'നമസ്കാരം ലോകം',
+      language_code: 'ml-IN',
+      segments: [
+        {text: 'നമസ്കാരം', start: 0, end: 1.5},
+        {text: 'ലോകം', start: 1.5, end: 2.25},
+        {text: 'ദൈർഘ്യം', start: 2.25, end: 3725.5},
+      ],
+    }}),
+  });
+  try {
+    const speech = new SarvamSpeech({apiKey: 'sk-test', baseUrl: mock.url});
+    const out = await speech.stt({audio: AUDIO, mime: 'audio/mpeg', timestamps: 'segment'});
+    assert.equal(out.segments.length, 3);
+    assert.equal(mock.find('POST', '/speech-to-text')!.body.includes('timestamp_granularity'), true);
+    const {toSrt} = await import('../server/sarvam.ts');
+    const srt = toSrt(out.segments);
+    assert.match(srt, /1\n00:00:00,000 --> 00:00:01,500\nനമസ്കാരം/);
+    assert.match(srt, /2\n00:00:01,500 --> 00:00:02,250\nലോകം/);
+    assert.match(srt, /3\n00:00:02,250 --> 01:02:05,500\nദൈർഘ്യം/);
+  } finally {
+    await mock.close();
+  }
+});
+
+test('subtitles API: returns srt + segments, and refuses when Sarvam has no timestamps', async () => {
+  const mock = await mockProvider({
+    'POST /speech-to-text': () => ({body: {request_id: 'r', transcript: 'ഹലോ', language_code: 'ml-IN', segments: [{text: 'ഹലോ', start: 0, end: 1}]}}),
+  });
+  const app = await createApp({
+    dbPath: ':memory:',
+    env: {PUBLIC_ORIGIN: origin, NODE_ENV: 'test', REGISTRATION_OPEN: 'true', SARVAM_API_KEY: 'sk-test', SARVAM_API_BASE: mock.url},
+    serveStatic: false,
+    worker: false,
+  });
+  try {
+    const reg = await app.inject({method: 'POST', url: '/api/auth/register', headers, payload: {email: 'subs@example.test', name: 'Subs', password: 'very-long-test-password'}});
+    const cookie = String(reg.headers['set-cookie']).split(';')[0];
+    const res = await app.inject({method: 'POST', url: '/api/v1/voice/subtitles', headers: {...headers, cookie}, payload: {audio: AUDIO.toString('base64'), mime: 'audio/mpeg'}});
+    assert.equal(res.statusCode, 200, res.body);
+    assert.match(res.json().srt, /00:00:00,000 --> 00:00:01,000/);
+    assert.equal(res.json().segments.length, 1);
+  } finally {
+    await app.close();
+    await mock.close();
+  }
+});

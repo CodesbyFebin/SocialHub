@@ -76,7 +76,8 @@ production answers `503` rather than pretending to send; in dev the link is logg
 | GET | `/posts/{id}` | Post with every platform delivery |
 | PATCH | `/posts/{id}` | Edit a draft |
 | POST | `/posts/{id}/schedule` | `{"scheduledAt": <epoch ms>}` |
-| POST | `/posts/{id}/publish` | Publish now (`{"waitForResult": true}` by default) |
+| POST | `/posts/{id}/publish` | Publish now (`{"waitForResult": true}` by default; `{"autoApprove": true}` only proceeds when the preflight reviewer returns `approve`) |
+| POST | `/posts/{id}/preflight` | Deterministic approval review: `{verdict: approve\|review\|block, findings[]}` |
 | DELETE | `/posts/{id}` | Cancel |
 
 ```bash
@@ -124,6 +125,7 @@ Platforms: `Instagram, YouTube, Facebook, Twitter, Telegram, TikTok, LinkedIn, P
 | GET | `/voice` | Whether `SARVAM_API_KEY` is set, languages, limits, models |
 | POST | `/voice/speech` | Text → speech (Bulbul, `ml-IN` default, ≤ 2500 chars) → base64 audio |
 | POST | `/voice/transcribe` | Speech → text (Saaras `saaras:v4`, ≤ 30 s audio) |
+| POST | `/voice/subtitles` | Speech → SRT + timestamped segments (`timestamp_granularity=segment`) |
 
 Scope `voice:use`. Errors: `402` quota exhausted, `429` rate limited, `503 not_configured`
 when the key is missing. `SARVAM_API_BASE` overrides the endpoint (tests/proxy).

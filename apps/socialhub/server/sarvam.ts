@@ -44,6 +44,31 @@ export interface SttInput {
   languageCode?: SarvamLanguage;
   mode?: 'transcribe' | 'translate' | 'verbatim' | 'translit' | 'codemix';
   model?: (typeof SARVAM_STT_MODELS)[number];
+  /** Ask for segment timestamps so subtitles can be built from the transcript. */
+  timestamps?: 'segment' | 'word';
+}
+
+export interface SubtitleSegment {
+  text: string;
+  start: number;
+  end: number;
+}
+
+/** SRT timecode: HH:MM:SS,mmm */
+export function srtTime(seconds: number): string {
+  const ms = Math.max(0, Math.round(seconds * 1000));
+  const h = Math.floor(ms / 3_600_000);
+  const m = Math.floor(ms / 60_000) % 60;
+  const s = Math.floor(ms / 1000) % 60;
+  const rest = ms % 1000;
+  return [h, m, s].map((n) => String(n).padStart(2, '0')).join(':') + ',' + String(rest).padStart(3, '0');
+}
+
+/** Builds a SubRip file from timestamped segments. */
+export function toSrt(segments: SubtitleSegment[]): string {
+  return segments
+    .map((seg, index) => `${index + 1}\n${srtTime(seg.start)} --> ${srtTime(seg.end)}\n${seg.text.trim()}\n`)
+    .join('\n');
 }
 
 function toProviderError(status: number, json: any, text: string): ProviderError {
@@ -127,7 +152,7 @@ export class SarvamSpeech {
   }
 
   /** Speech → text (≤ 30 s per request on the REST endpoint). */
-  async stt(input: SttInput): Promise<{transcript: string; languageCode: string | null; requestId: string | null}> {
+  async stt(input: SttInput): Promise<{transcript: string; languageCode: string | null; requestId: string | null; segments: SubtitleSegment[]}> {
     if (!input.audio?.length) throw new ProviderError(400, 'Audio is required', {code: 'validation'});
     if (input.audio.length > 8 * 1024 * 1024) throw new ProviderError(400, 'Audio is too large for the REST endpoint (8 MiB)', {code: 'validation'});
     if (input.languageCode && !SARVAM_LANGUAGES.includes(input.languageCode)) throw new ProviderError(400, 'Unsupported Sarvam language: ' + input.languageCode, {code: 'validation'});
@@ -137,9 +162,14 @@ export class SarvamSpeech {
     form.set('model', input.model ?? 'saaras:v4');
     form.set('mode', input.mode ?? 'transcribe');
     if (input.languageCode) form.set('language_code', input.languageCode);
+    if (input.timestamps) form.set('timestamp_granularity', input.timestamps);
 
     const json = await this.call('/speech-to-text', {body: form});
     if (typeof json?.transcript !== 'string') throw new ProviderError(502, 'Sarvam returned no transcript', {code: 'upstream'});
-    return {transcript: json.transcript, languageCode: json.language_code ?? null, requestId: json.request_id ?? null};
+    const raw = Array.isArray(json.segments) ? json.segments : Array.isArray(json.words) ? json.words : [];
+    const segments: SubtitleSegment[] = raw
+      .filter((x: any) => typeof x?.text === 'string' && Number.isFinite(Number(x.start)) && Number.isFinite(Number(x.end)))
+      .map((x: any) => ({text: String(x.text), start: Number(x.start), end: Number(x.end)}));
+    return {transcript: json.transcript, languageCode: json.language_code ?? null, requestId: json.request_id ?? null, segments};
   }
 }

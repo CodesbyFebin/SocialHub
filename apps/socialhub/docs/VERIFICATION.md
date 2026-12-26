@@ -95,3 +95,16 @@ Environment: Node 22.20.0, Python 3.12.16, Chromium (system Chrome), FFmpeg stat
 - `npm run build` — bundle built.
 - Not verified here: any live email send (no provider configured), any live Sarvam call
   (no key), Firefox/WebKit (host lacks system libraries).
+
+## v6.0 RC2 follow-up (26 December 2026)
+
+- `npm test` — **61/61** backend tests (57 + 2 review + 2 subtitle additions to voice;
+  +2 in the browser suite are separate).
+- `npx playwright test` — **6/6** on Chromium (3 specs × desktop/mobile): landing,
+  workspace, and the new `security.spec.ts` that enrols MFA, signs out, is asked for a
+  code, rejects a wrong one, and signs in with the next TOTP window.
+- Playwright config now takes `PW_BROWSERS=chromium,firefox,webkit`; CI installs all
+  three and runs the 3-browser × 2-viewport matrix.
+- `npm run build` — bundle built.
+- Not verified here: Firefox/WebKit (host lacks their system libraries — they run in CI),
+  live Sarvam (no key), live mail (no webhook), Sigstore attestation (runs on release).

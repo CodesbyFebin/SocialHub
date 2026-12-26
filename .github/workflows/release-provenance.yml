@@ -1,0 +1,82 @@
+name: Release provenance (Sigstore attestation)
+
+# On a published release: rebuild the source archive and SBOM from the tag, ask
+# GitHub to sign a SLSA build-provenance attestation (Sigstore, OIDC — no long-lived
+# key), attach the artifacts and the attestation bundle to the release.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to attest
+        required: true
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  provenance:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build source archive and SBOM from this tag
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.release.tag_name || inputs.tag }}"
+          mkdir -p release
+          git archive --format=tar --prefix="socialhub-${TAG}/" HEAD | tar -x -C release
+          (cd release && zip -qr "../socialhub-${TAG}-source.zip" "socialhub-${TAG}")
+          python3 - <<'PY'
+          import json, os, base64, subprocess, datetime
+          tag = os.environ.get('TAG') or subprocess.check_output(['git','describe','--tags','--exact-match']).decode().strip()
+          components = {}
+          for lock in ['package-lock.json','apps/socialhub/package-lock.json','apps/factory/package-lock.json']:
+              if not os.path.exists(lock): continue
+              for path, meta in (json.load(open(lock)).get('packages') or {}).items():
+                  if not path.startswith('node_modules/'): continue
+                  name = meta.get('name') or path.split('node_modules/')[-1]; version = meta.get('version')
+                  if not name or not version or (name, version) in components: continue
+                  c = {'type': 'library', 'name': name, 'version': version, 'purl': f"pkg:npm/{name.replace('@','%40')}@{version}"}
+                  integ = meta.get('integrity')
+                  if isinstance(integ, str) and integ.startswith('sha512-'):
+                      c['hashes'] = [{'alg': 'SHA-512', 'content': base64.b64decode(integ.split('-',1)[1]).hex()}]
+                  if isinstance(meta.get('license'), str): c['licenses'] = [{'license': {'id': meta['license']}}]
+                  components[(name, version)] = c
+          bom = {'bomFormat': 'CycloneDX', 'specVersion': '1.5', 'version': 1,
+                 'metadata': {'timestamp': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                              'component': {'type': 'application', 'name': 'SocialHub', 'version': tag},
+                              'properties': [{'name': 'source:commit', 'value': subprocess.check_output(['git','rev-parse','HEAD']).decode().strip()}]},
+                 'components': sorted(components.values(), key=lambda c: (c['name'], c['version']))}
+          json.dump(bom, open('socialhub-sbom.cdx.json', 'w'), indent=1)
+          PY
+          sha256sum socialhub-*-source.zip socialhub-sbom.cdx.json > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest build provenance (Sigstore)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            socialhub-*-source.zip
+            socialhub-sbom.cdx.json
+
+      - name: Attach artifacts and the attestation bundle to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" socialhub-*-source.zip socialhub-sbom.cdx.json SHA256SUMS.txt --clobber
+          gh attestation download "$TAG" --repo "${{ github.repository }}" -o release-attestations || true
+          [ -d release-attestations ] && tar -czf release-attestations.tar.gz release-attestations && gh release upload "$TAG" release-attestations.tar.gz --clobber

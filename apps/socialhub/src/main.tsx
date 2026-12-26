@@ -13,6 +13,7 @@ class ErrorBoundary extends React.Component<{children:React.ReactNode},{error:bo
 function Root(){
  const [account,setAccount]=useState<Account|null>(null),[snapshot,setSnapshot]=useState<Snapshot|null>(null),[connections,setConnections]=useState<ConnectionInfo[]>([]);
  const [loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState(''),[register,setRegister]=useState(false),[name,setName]=useState(''),[email,setEmail]=useState(''),[password,setPassword]=useState(''),[invite,setInvite]=useState(''),[demo,setDemo]=useState(false),[config,setConfig]=useState({googleOAuth:false,registrationOpen:true,registrationInviteRequired:false});
+ const [mfaChallenge,setMfaChallenge]=useState<string|null>(null),[mfaCode,setMfaCode]=useState('');
  const load=async()=>{setLoading(true);setError('');try{setConfig(await api('/config'));const a=await api<Account>('/auth/me');const [s,c]=await Promise.all([api<Snapshot>('/state'),api<ConnectionInfo[]>('/connections')]);setAccount(a);setSnapshot(s);setConnections(c);}catch(e){setAccount(null);setSnapshot(null);if(!(e instanceof ApiError&&e.status===401))setError(e instanceof Error?e.message:'Could not connect');}finally{setLoading(false);}};
  useEffect(()=>{void load();},[]);
  const signOut=async()=>{try{await api('/auth/logout','POST');setAccount(null);setSnapshot(null);setConnections([]);setDemo(false);}catch(e){setError(String(e));}};
@@ -23,9 +24,18 @@ function Root(){
  const submit=async(e:React.FormEvent)=>{
   e.preventDefault();setError('');setBusy(true);
   try{
-   await api('/auth/'+(register?'register':'login'),'POST',register?{name,email,password,...(config.registrationInviteRequired?{invite}:{})}:{email,password});
+   const result=await api<{mfa_required?:boolean;challenge?:string}>('/auth/'+(register?'register':'login'),'POST',register?{name,email,password,...(config.registrationInviteRequired?{invite}:{})}:{email,password});
+   if(result?.mfa_required&&result.challenge){setMfaChallenge(result.challenge);setMfaCode('');return;}
    setPassword('');setInvite('');await load();
   }catch(err){setError(err instanceof Error?err.message:'Sign in failed');}
+  finally{setBusy(false);}
+ };
+ const submitMfa=async(e:React.FormEvent)=>{
+  e.preventDefault();if(!mfaChallenge)return;setError('');setBusy(true);
+  try{
+   await api('/auth/login/mfa','POST',{challenge:mfaChallenge,code:mfaCode.trim()});
+   setMfaChallenge(null);setMfaCode('');setPassword('');await load();
+  }catch(err){setError(err instanceof Error?err.message:'That code is not valid');}
   finally{setBusy(false);}
  };
  const change=(field:'name'|'email'|'password'|'invite',value:string)=>{
@@ -43,6 +53,11 @@ function Root(){
   error={error}
   busy={busy}
   oauthStatus={oauthStatus}
+  mfaChallenge={mfaChallenge}
+  mfaCode={mfaCode}
+  onMfaCodeChange={setMfaCode}
+  onMfaSubmit={submitMfa}
+  onMfaCancel={()=>{setMfaChallenge(null);setMfaCode('');setError('');}}
  />;
 }
 createRoot(document.getElementById('root')!).render(<ErrorBoundary><Root/></ErrorBoundary>);
