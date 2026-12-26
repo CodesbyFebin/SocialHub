@@ -104,9 +104,10 @@ Environment: Node 22.20.0, Python 3.12.16, Chromium (system Chrome), FFmpeg stat
   workspace, and the new `security.spec.ts` that enrols MFA, signs out, is asked for a
   code, rejects a wrong one, and signs in with the next TOTP window.
 - Playwright config takes `PW_BROWSERS=chromium,firefox,webkit`; projects are
-  browser × viewport. Required CI runs **chromium + webkit (12/12)**. **Firefox fails
-  4 of 6 in CI** (two viewport-only mobile cases and two UI waits do not settle) and is
-  run as a non-blocking `firefox-experimental` job until it is fixed.
+  browser × viewport. The **required** CI gate runs Chromium (6/6, desktop + mobile).
+  WebKit and Firefox run in a non-blocking `cross-browser-experimental` matrix — on the
+  last runs webkit failed 3/6 and firefox 4/6 (flaky between runs), so they are tracked
+  rather than claimed as passing.
 - `npm run build` — bundle built.
 - Not verified here: Firefox/WebKit (host lacks their system libraries — they run in CI),
   live Sarvam (no key), live mail (no webhook), Sigstore attestation (runs on release).
