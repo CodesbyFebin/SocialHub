@@ -62,7 +62,7 @@ export function parseRequest(raw:unknown){
  if(action==='records.import'){
   if(!Array.isArray(raw.args.records)||raw.args.records.length===0||raw.args.records.length>500)fail('Import needs 1-500 records');
   const records=(raw.args.records as unknown[]).map((record)=>validateValue(collection,record));
-  return {action,collection,records};
+  return {action,collection,id:'',value:null,records};
  }
  if(action==='records.delete'||action==='records.replace'){
   if(!ident(raw.args.id))fail('Invalid record ID');

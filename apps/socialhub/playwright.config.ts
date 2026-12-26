@@ -6,13 +6,20 @@ import {defineConfig} from '@playwright/test';
  */
 const browsers = (process.env.PW_BROWSERS ?? 'chromium').split(',').map((b) => b.trim()).filter(Boolean) as Array<'chromium' | 'firefox' | 'webkit'>;
 const viewports = [
-  {name: 'desktop', use: {viewport: {width: 1440, height: 900}}},
-  {name: 'mobile', use: {viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true}},
+  {name: 'desktop', use: {viewport: {width: 1440, height: 900}}, touch: false},
+  {name: 'mobile', use: {viewport: {width: 390, height: 844}}, touch: true},
 ];
 const projects = browsers.flatMap((browser) =>
   viewports.map((v) => ({
     name: `${browser}-${v.name}`,
-    use: {...v.use, browserName: browser, ...(browser === 'chromium' && process.env.CHROMIUM_PATH ? {launchOptions: {executablePath: process.env.CHROMIUM_PATH, args: ['--no-sandbox']}} : {})},
+    // Firefox has no mobile emulation (isMobile is unsupported), so the mobile
+    // project is just a 390x844 viewport there; chromium and webkit get touch.
+    use: {
+      viewport: v.use.viewport,
+      ...(v.touch && browser !== 'firefox' ? {isMobile: true, hasTouch: true} : {}),
+      browserName: browser,
+      ...(browser === 'chromium' && process.env.CHROMIUM_PATH ? {launchOptions: {executablePath: process.env.CHROMIUM_PATH, args: ['--no-sandbox']}} : {}),
+    },
   })),
 );
 
