@@ -183,6 +183,12 @@ export interface LandingProps {
   error: string;
   busy: boolean;
   oauthStatus: string | null;
+  /** Set when the password was correct and a TOTP / recovery code is still owed. */
+  mfaChallenge?: string | null;
+  mfaCode?: string;
+  onMfaCodeChange?: (value: string) => void;
+  onMfaSubmit?: (event: React.FormEvent) => void;
+  onMfaCancel?: () => void;
 }
 
 const OAUTH_MESSAGES: Record<string, string> = {
@@ -193,7 +199,7 @@ const OAUTH_MESSAGES: Record<string, string> = {
 };
 
 export function Landing(props: LandingProps) {
-  const { mode, config, values, onChange, onSubmit, onToggleMode, onGoogle, onSample, error, busy, oauthStatus } = props;
+  const { mode, config, values, onChange, onSubmit, onToggleMode, onGoogle, onSample, error, busy, oauthStatus, mfaChallenge, mfaCode, onMfaCodeChange, onMfaSubmit, onMfaCancel } = props;
   const registering = mode === 'register';
   const oauthError = oauthStatus && oauthStatus !== 'success' ? OAUTH_MESSAGES[oauthStatus] ?? 'Authorization incomplete' : '';
 
@@ -256,7 +262,7 @@ export function Landing(props: LandingProps) {
             {/* ---------------------------------------- auth card */}
             <section id="access" className="glass mt-6 rounded-2xl p-5 sm:p-6 max-w-md">
               <h2 className="text-lg font-extrabold text-white">
-                {registering ? 'Create your private workspace' : 'Sign in to your workspace'}
+                {mfaChallenge ? 'Two-factor verification' : registering ? 'Create your private workspace' : 'Sign in to your workspace'}
               </h2>
               <p className="mt-1 text-xs text-zinc-400">
                 {registering
@@ -264,6 +270,33 @@ export function Landing(props: LandingProps) {
                   : 'Your drafts, approvals and publish receipts stay on this server.'}
               </p>
 
+              {mfaChallenge ? (
+                <form className="mt-4 space-y-3" onSubmit={onMfaSubmit}>
+                  <p className="text-xs text-zinc-400">
+                    Your password was accepted. Enter the 6-digit code from your authenticator app — or one of your recovery codes.
+                  </p>
+                  <label className="block text-xs font-semibold text-zinc-300">
+                    Authentication code
+                    <input
+                      className="landing-input mt-1 tracking-[0.3em]"
+                      value={mfaCode ?? ''}
+                      onChange={(e) => onMfaCodeChange?.(e.target.value)}
+                      inputMode="text"
+                      autoComplete="one-time-code"
+                      autoFocus
+                      maxLength={12}
+                      required
+                    />
+                  </label>
+                  <button className="landing-cta w-full rounded-full p-3 font-bold text-white inline-flex items-center justify-center gap-2" disabled={busy}>
+                    {busy && <Loader2 size={15} className="animate-spin" />}
+                    Verify and sign in
+                  </button>
+                  <button type="button" className="text-xs font-semibold text-pink-300" onClick={onMfaCancel}>
+                    Use a different account
+                  </button>
+                </form>
+              ) : (
               <form className="mt-4 space-y-3" onSubmit={onSubmit}>
                 {registering && (
                   <label className="block text-xs font-semibold text-zinc-300">
@@ -320,6 +353,8 @@ export function Landing(props: LandingProps) {
                   {registering ? 'Create private account' : 'Sign in'}
                 </button>
               </form>
+
+              )}
 
               {config.registrationOpen && (
                 <button className="mt-3 text-xs font-semibold text-pink-300" onClick={onToggleMode} type="button">

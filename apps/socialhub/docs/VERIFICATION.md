@@ -62,3 +62,52 @@ Environment: Node 22.20.0, Python 3.12.16, Chromium (system Chrome) — same san
 - CI split: `ci.yml` no longer contains `github-live`; it lives in
   `.github/workflows/external-integration.yml` (workflow_dispatch, nightly schedule,
   PR label `external-integration`) with `GITHUB_TOKEN` passed as a read-only token.
+
+## v6.0 MAX verification (26 December 2026)
+
+Environment: Node 22.20.0, Python 3.12.16, Chromium (system Chrome), FFmpeg static build.
+
+- `npx tsc --noEmit` — clean.
+- `npm test` — **52/52**: the 43 from v5.1 plus `tests/mfa.test.ts` (3) and
+  `tests/voice.test.ts` (6).
+- Playwright — 4/4 (unchanged UI).
+- `npm run build` — bundle built.
+- SDKs — 8/8 TS, 8/8 Python.
+- New in 6.0: RFC 6238 TOTP vectors; MFA setup → enable → challenge → recovery code →
+  disable end to end; challenge attempt budget; Sarvam TTS/STT contract tests against a
+  mock provider (header, body, multipart, decoded audio, 402/429/503 mapping);
+  `voice:use` scope enforcement.
+- **Not verified:** any live Sarvam call (no `SARVAM_API_KEY` here), and the browser
+  flow for MFA (API-tested only — no UI yet).
+
+## v6.0 RC2 verification (26 December 2026)
+
+Environment: Node 22.20.0, Python 3.12.16, Chromium (system Chrome), FFmpeg static.
+
+- `npx tsc --noEmit` — clean.
+- `npm test` — **57/57**: 52 from the first 6.0 pass plus 5 in `tests/account.test.ts`
+  (email verification, password reset, mail webhook transport, production 503) and the
+  shared-rate-limit test in `hardening-v51.test.ts`; the MFA test now also asserts TOTP
+  replay is refused.
+- Root `tests/ultimate-episodes.test.mjs` — **2/2** (11 episodes / 7 channels; bulk
+  `records.import` idempotent).
+- Playwright — 4/4 (UI unchanged).
+- `npm run build` — bundle built.
+- Not verified here: any live email send (no provider configured), any live Sarvam call
+  (no key), Firefox/WebKit (host lacks system libraries).
+
+## v6.0 RC2 follow-up (26 December 2026)
+
+- `npm test` — **61/61** backend tests (57 + 2 review + 2 subtitle additions to voice;
+  +2 in the browser suite are separate).
+- `npx playwright test` — **6/6** on Chromium (3 specs × desktop/mobile): landing,
+  workspace, and the new `security.spec.ts` that enrols MFA, signs out, is asked for a
+  code, rejects a wrong one, and signs in with the next TOTP window.
+- Playwright config takes `PW_BROWSERS=chromium,firefox,webkit`; projects are
+  browser × viewport. The **required** CI gate runs Chromium (6/6, desktop + mobile).
+  WebKit and Firefox run in a non-blocking `cross-browser-experimental` matrix — on the
+  last runs webkit failed 3/6 and firefox 4/6 (flaky between runs), so they are tracked
+  rather than claimed as passing.
+- `npm run build` — bundle built.
+- Not verified here: Firefox/WebKit (host lacks their system libraries — they run in CI),
+  live Sarvam (no key), live mail (no webhook), Sigstore attestation (runs on release).

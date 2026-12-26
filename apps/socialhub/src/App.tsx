@@ -6,13 +6,14 @@ import type {Account,Snapshot,ConnectionInfo} from './client';
 import {ConnectionsPanel} from './Connections';
 import {PipelinePanel} from './Pipeline';
 import {AutomationPanel} from './Automation';
+import {SecurityModal} from './Security';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Home, Compass, MessageCircle, Bell, Search, Plus, Heart, Bookmark, Share2, Repeat2,
   Play, Pause, Volume2, VolumeX, X, ChevronLeft, ChevronRight, MoreHorizontal, Send,
   Smile, Link2, EyeOff, Flag, Trash2, Edit3, Check, Users, Radio, BadgeCheck, Clapperboard,
   Image as ImageIcon, Type, RotateCcw, Forward, AtSign, Settings, LogOut,
-  Mail, Lock, Loader2, CheckCircle2, XCircle, RefreshCw, CalendarDays, Zap,
+  Mail, Lock, Loader2, CheckCircle2, XCircle, RefreshCw, CalendarDays, Zap, ShieldCheck,
 } from 'lucide-react';
 import parisImg from './assets/1ccb586917c3af4a-image_9f4031d53d9d.webp';
 import phoneImg from './assets/6114c362f134dcc5-image_c930bf7d4c76.webp';
@@ -1014,11 +1015,14 @@ function MessagesView({ chats, chatMessages, chatUnread, activeChatId, onOpen, o
 /* ---------------- PROFILE ---------------- */
 function ProfileView(props: any) {
   const { persist, allPosts, profileTab, setProfileTab, onEdit, onList, copyText, update, showToast, settingsOpen, setSettingsOpen, onReset, linking,onSignOut,onSample,demo } = props;
+  const [securityOpen, setSecurityOpen] = useState(false);
   const myPosts = allPosts.filter((p: Post) => p.mine || persist.reposted.includes(p.id));
   const savedPosts = allPosts.filter((p: Post) => persist.saved.includes(p.id));
   const likedPosts = allPosts.filter((p: Post) => persist.liked.includes(p.id));
   const shown = profileTab === 'posts' ? myPosts : profileTab === 'saved' ? savedPosts : likedPosts;
   return (
+    <>
+
     <div className="fade-up">
       <h1 className="sr-only">Profile</h1>
       <div className="relative -mx-3 sm:-mx-4">
@@ -1029,6 +1033,7 @@ function ProfileView(props: any) {
           {settingsOpen && (
             <div className="absolute right-0 top-12 w-56 rounded-2xl border py-1.5 shadow-2xl z-30" style={{ background: 'var(--surface3)', borderColor: 'var(--border)' }}>
               <MenuItem icon={<Edit3 size={16} />} label="Edit profile" onClick={() => { setSettingsOpen(false); onEdit(); }} />
+              <MenuItem icon={<ShieldCheck size={16} />} label="Security · two-factor" onClick={() => { setSettingsOpen(false); setSecurityOpen(true); }} />
               <MenuItem icon={<RotateCcw size={16} />} label="Reset workspace" onClick={onReset} />
               <MenuItem icon={<LogOut size={16} />} label="Sign out" onClick={onSignOut} />
             </div>
@@ -1087,6 +1092,8 @@ function ProfileView(props: any) {
         {!demo&&<div className="mt-4 space-y-2 text-sm"><a className="block text-pink-300" href="/api/export">Export account data</a><button className="block text-pink-300" onClick={onSample}>Open sample preview</button><button className="block text-red-300" onClick={async()=>{const confirm=window.prompt('Type DELETE MY ACCOUNT to delete workspace, media and credentials.');if(confirm!=='DELETE MY ACCOUNT')return;try{await api('/account','DELETE',{confirm});window.location.assign('/')}catch(e){showToast(String(e));}}}>Delete account</button></div>}
       </div>
     </div>
+      {securityOpen && <SecurityModal onClose={() => setSecurityOpen(false)} />}
+    </>
   );
 }
 

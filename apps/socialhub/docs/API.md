@@ -24,7 +24,7 @@ stored. Scopes:
 
 ```
 posts:read  posts:write  publish  connections:read  connections:write
-media:write  webhooks:manage  keys:manage  analytics:read
+media:write  webhooks:manage  keys:manage  analytics:read  voice:use
 ```
 
 A request without the required scope returns `403 insufficient_scope`.
@@ -32,6 +32,20 @@ A request without the required scope returns `403 insufficient_scope`.
 **Session cookie** — used by the browser. Cookie-authenticated writes must also send
 `Origin` and `X-SocialHub-Request: 1`; bearer requests skip that check so
 server-to-server clients work.
+
+## Account & sign-in (session routes)
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/auth/register` · `/auth/login` | Create account / sign in. With MFA on, login returns `{mfa_required, challenge}` and **no cookie** |
+| POST | `/auth/login/mfa` | `{challenge, code}` → session (TOTP or unused recovery code) |
+| GET/POST | `/auth/mfa` · `/auth/mfa/setup` · `/auth/mfa/enable` · `/auth/mfa/disable` | TOTP enrolment (secret + `otpauth://`), activation with a code → 8 recovery codes, disable with a code |
+| POST | `/auth/email/verify/request` · `/auth/email/verify` | Email verification link (24 h, single use) |
+| POST | `/auth/password/forgot` · `/auth/password/reset` | Password recovery. `forgot` always answers `{ok:true}`; reset kills every session |
+| GET | `/auth/email` · `/auth/me` | `verified`, `emailVerified`, `mfaEnabled` |
+
+Mail is delivered through `MAIL_WEBHOOK_URL` (POST `{to, subject, text}`). Without it,
+production answers `503` rather than pretending to send; in dev the link is logged.
 
 ## Errors
 
@@ -62,7 +76,8 @@ server-to-server clients work.
 | GET | `/posts/{id}` | Post with every platform delivery |
 | PATCH | `/posts/{id}` | Edit a draft |
 | POST | `/posts/{id}/schedule` | `{"scheduledAt": <epoch ms>}` |
-| POST | `/posts/{id}/publish` | Publish now (`{"waitForResult": true}` by default) |
+| POST | `/posts/{id}/publish` | Publish now (`{"waitForResult": true}` by default; `{"autoApprove": true}` only proceeds when the preflight reviewer returns `approve`) |
+| POST | `/posts/{id}/preflight` | Deterministic approval review: `{verdict: approve\|review\|block, findings[]}` |
 | DELETE | `/posts/{id}` | Cancel |
 
 ```bash
@@ -102,6 +117,23 @@ Platforms: `Instagram, YouTube, Facebook, Twitter, Telegram, TikTok, LinkedIn, P
 | POST | `/media` | `{"mime":"image/png","data":"<base64>"}` → `{id,url}` |
 | GET | `/media/{id}` | Authenticated download |
 | GET | `/media/public/{token}` | HMAC-signed, 15-minute link for URL-pull platforms |
+
+### Voice (Sarvam speech)
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/voice` | Whether `SARVAM_API_KEY` is set, languages, limits, models |
+| POST | `/voice/speech` | Text → speech (Bulbul, `ml-IN` default, ≤ 2500 chars) → base64 audio |
+| POST | `/voice/transcribe` | Speech → text (Saaras `saaras:v4`, ≤ 30 s audio) |
+| POST | `/voice/subtitles` | Speech → SRT + timestamped segments (`timestamp_granularity=segment`) |
+
+Scope `voice:use`. Errors: `402` quota exhausted, `429` rate limited, `503 not_configured`
+when the key is missing. `SARVAM_API_BASE` overrides the endpoint (tests/proxy).
+
+```bash
+curl -X POST $ORIGIN/api/v1/voice/speech -H "Authorization: Bearer $KEY" \
+  -H 'content-type: application/json' -d '{"text":"നമസ്കാരം","pace":0.95}'
+```
 
 ### Webhooks, keys, analytics
 

@@ -2,6 +2,8 @@ import {DatabaseSync} from 'node:sqlite';
 import {mkdirSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {migrateV5} from './schema-v5.ts';
+import {migrateV6} from './schema-v6.ts';
+import {migrateV7} from './schema-v7.ts';
 export function openDb(path:string){
  if(path!==':memory:')mkdirSync(dirname(path),{recursive:true,mode:0o700});
  const db=new DatabaseSync(path);
@@ -19,5 +21,7 @@ export function openDb(path:string){
  CREATE INDEX IF NOT EXISTS events_owner ON events(user_id,created_at);
  PRAGMA user_version=1;`);
  migrateV5(db);
+ migrateV6(db);
+ migrateV7(db);
  return db;
 }

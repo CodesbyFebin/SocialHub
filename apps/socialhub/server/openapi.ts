@@ -101,6 +101,7 @@ export function buildOpenApi(origin: string) {
       {name: 'webhooks', description: 'Signed outbound events'},
       {name: 'keys', description: 'API keys and scopes'},
       {name: 'analytics', description: 'Delivery metrics'},
+      {name: 'voice', description: 'Sarvam speech: text-to-speech and speech-to-text (Malayalam-first)'},
     ],
     components: {
       securitySchemes: {
@@ -276,6 +277,29 @@ export function buildOpenApi(origin: string) {
       },
       '/jobs/{id}/cancel': {
         post: {tags: ['jobs'], summary: 'Cancel a queued delivery', parameters: [{name: 'id', in: 'path', required: true, schema: {type: 'string'}}], responses: {200: {description: 'Cancelled', content: {'application/json': {schema: {$ref: '#/components/schemas/Delivery'}}}}, 409: errorResponse}},
+      },
+      '/voice': {
+        get: {
+          tags: ['voice'],
+          summary: 'Sarvam speech status: languages, limits, whether SARVAM_API_KEY is set',
+          responses: {200: {description: 'Voice capability', content: {'application/json': {schema: {type: 'object', properties: {configured: {type: 'boolean'}, languages: {type: 'array', items: {type: 'string'}}, limits: {type: 'object', additionalProperties: true}, models: {type: 'object', additionalProperties: true}}}}}}},
+        },
+      },
+      '/voice/speech': {
+        post: {
+          tags: ['voice'],
+          summary: 'Text to speech (Sarvam Bulbul) — Malayalam by default',
+          requestBody: {required: true, content: {'application/json': {schema: {type: 'object', required: ['text'], properties: {text: {type: 'string', maxLength: 2500}, languageCode: {type: 'string', enum: ['ml-IN', 'hi-IN', 'en-IN', 'ta-IN', 'te-IN', 'kn-IN', 'bn-IN', 'gu-IN', 'mr-IN', 'od-IN', 'pa-IN']}, speaker: {type: 'string'}, pace: {type: 'number', minimum: 0.5, maximum: 2}, pitch: {type: 'number', minimum: -0.5, maximum: 0.5}, codec: {type: 'string', enum: ['mp3', 'wav']}}}}}},
+          responses: {201: {description: 'Audio as base64', content: {'application/json': {schema: {type: 'object', properties: {audio: {type: 'string'}, mime: {type: 'string'}, request_id: {type: ['string', 'null']}, language_code: {type: 'string'}}}}}}, 402: errorResponse, 503: errorResponse},
+        },
+      },
+      '/voice/transcribe': {
+        post: {
+          tags: ['voice'],
+          summary: 'Speech to text (Sarvam Saaras) — audio ≤ 30 s',
+          requestBody: {required: true, content: {'application/json': {schema: {type: 'object', required: ['audio', 'mime'], properties: {audio: {type: 'string', description: 'base64 audio'}, mime: {type: 'string'}, filename: {type: 'string'}, languageCode: {type: 'string'}, mode: {type: 'string', enum: ['transcribe', 'translate', 'verbatim', 'translit', 'codemix']}}}}}},
+          responses: {200: {description: 'Transcript', content: {'application/json': {schema: {type: 'object', properties: {transcript: {type: 'string'}, language_code: {type: ['string', 'null']}, request_id: {type: ['string', 'null']}}}}}}, 402: errorResponse, 503: errorResponse},
+        },
       },
       '/analytics/overview': {
         get: {

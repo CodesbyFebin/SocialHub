@@ -28,9 +28,40 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
       - run: npm ci
       - run: npm run typecheck && npm test && npm run build
-      - run: npx playwright install --with-deps chromium
-      - run: npm run test:browser
+      - name: Install Chromium, Firefox and WebKit
+        run: npx playwright install --with-deps chromium firefox webkit
+      - name: Browser tests (Chromium, desktop + mobile) — required gate
+        run: npm run test:browser
+        env:
+          PW_BROWSERS: chromium
       - run: npm audit --audit-level=high
+  cross-browser-experimental:
+    # WebKit and Firefox run here, outside the required gate: in this CI both still
+    # fail a few of the six tests (webkit 3/6, firefox 4/6 on the last runs, flaky
+    # between runs). Tracked, not hidden — the config supports all three browsers.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [webkit, firefox]
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/socialhub
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/socialhub/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: npm run test:browser
+        env:
+          PW_BROWSERS: ${{ matrix.browser }}
+
   sdks:
     # SDKs are dependency-free; they exercise the API contract over real HTTP.
     runs-on: ubuntu-24.04

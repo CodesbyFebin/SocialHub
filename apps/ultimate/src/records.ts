@@ -1,4 +1,4 @@
-import {parseRequest,byteSize,caps,MAX_USER_BYTES,type RecordRow} from '../../socialhub/shared/ultimate-records';
+import {parseRequest,byteSize,caps,fields,MAX_USER_BYTES,type RecordRow} from '../../socialhub/shared/ultimate-records';
 declare const __ULTIMATE_OFFLINE__:boolean;
 export const OFFLINE=__ULTIMATE_OFFLINE__;
 let dbPromise:Promise<IDBDatabase>|undefined;
@@ -21,6 +21,23 @@ async function local(action:string,args:Record<string,unknown>){
   const old=await request(store.get(key));
   if(q.action==='records.delete'){if(!old)throw Error('Record not found');await request(store.delete(key));await done;return {ok:true}}
   if(q.action==='records.replace'&&!old)throw Error('Record not found');
+  if(q.action==='records.import'){
+   const records=q.records??[];
+   const all:any[]=await request(store.getAll());
+   const existing=new Set(all.filter(r=>r.collection===q.collection).map(r=>r.id));
+   const seen=new Set<string>();let created=0,updated=0;
+   for(const rec of records){const id=String(rec[fields[q.collection]]);if(seen.has(id))continue;seen.add(id);if(existing.has(id))updated++;else created++;}
+   if(existing.size+created>caps[q.collection])throw Error('Collection quota reached');
+   let total=all.reduce((sum,r)=>sum+r.bytes,0);
+   for(const rec of records){
+    const id=String(rec[fields[q.collection]]);const bytes=byteSize(rec);
+    const prev=all.find((r:any)=>r.collection===q.collection&&r.id===id);
+    total+=bytes-(prev?.bytes??0);
+    if(total>MAX_USER_BYTES)throw Error('Workspace metadata quota reached');
+    await request(store.put({collection:q.collection,id,value:rec,bytes,updated_at:Date.now()}));
+   }
+   await done;return {collection:q.collection,received:records.length,created,updated,imported:seen.size};
+  }
   const all:any[]=await request(store.getAll());if(!old&&all.filter(r=>r.collection===q.collection).length>=caps[q.collection])throw Error('Collection quota reached');
   const size=byteSize(q.value),total=all.reduce((sum,r)=>sum+r.bytes,0)-(old?.bytes??0)+size;
   if(total>MAX_USER_BYTES)throw Error('Workspace metadata quota reached');

@@ -56,9 +56,14 @@ export function validateValue(collection:Collection,raw:unknown):Value{
  return v;
 }
 export function parseRequest(raw:unknown){
- if(!object(raw)||!['records.list','records.create','records.replace','records.delete'].includes(raw.action)||!object(raw.args))return fail('Invalid records request');
+ if(!object(raw)||!['records.list','records.create','records.replace','records.delete','records.import'].includes(raw.action)||!object(raw.args))return fail('Invalid records request');
  const collection=collectionOf(raw.args.collection),action=String(raw.action);
  if(action==='records.list')return {action,collection,id:'',value:null};
+ if(action==='records.import'){
+  if(!Array.isArray(raw.args.records)||raw.args.records.length===0||raw.args.records.length>500)fail('Import needs 1-500 records');
+  const records=(raw.args.records as unknown[]).map((record)=>validateValue(collection,record));
+  return {action,collection,id:'',value:null,records};
+ }
  if(action==='records.delete'||action==='records.replace'){
   if(!ident(raw.args.id))fail('Invalid record ID');
  }

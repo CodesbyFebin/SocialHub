@@ -20,7 +20,7 @@ const SEND = '/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/sendMessage';
 
 function seed(db: any) {
   const userId = randomUUID();
-  db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?)').run(userId, `u${randomUUID()}@t.dev`, 'Owner', null, null, Date.now());
+  db.prepare('INSERT INTO users(id,email,name,password_hash,google_sub,created_at) VALUES(?,?,?,?,?,?)').run(userId, `u${randomUUID()}@t.dev`, 'Owner', null, null, Date.now());
   db.prepare('INSERT INTO workspaces VALUES(?,?,?,?)').run(userId, 0, '{}', Date.now());
   return userId;
 }
@@ -221,4 +221,33 @@ test('SSRF guard: a public hostname that resolves to a private address is refuse
   const delivery = db.prepare('SELECT status,last_error FROM webhook_deliveries').get() as any;
   assert.equal(delivery.status, 'dead');
   assert.match(delivery.last_error, /private address/);
+});
+
+test('the platform rate limit is persisted: two workers share one budget', async () => {
+  const routes: Record<string, () => {body: unknown}> = {};
+  let sent = 0;
+  routes['POST ' + SEND] = () => ({body: {ok: true, result: {message_id: 700 + ++sent, chat: {id: -1}}}});
+  const provider = await mockProvider(routes);
+  const db = openDb(':memory:');
+  const key = Buffer.alloc(32, 8);
+  const ctx = providerContext({env: {NODE_ENV: 'test'}, fetch: ((url: any, init: any) => fetch(String(url).replace('https://api.telegram.org', provider.url), init)) as typeof fetch});
+  const userId = seed(db);
+  const connections = new ConnectionService(db, vault(key), ctx);
+  connections.save(userId, 'Telegram', {id: '123456789', label: '@socialhub_bot'}, {access: TELEGRAM_TOKEN});
+  for (const caption of ['one', 'two']) {
+    const id = randomUUID();
+    db.prepare('INSERT INTO posts(id,user_id,caption,status,created_at,updated_at) VALUES(?,?,?,?,?,?)').run(id, userId, caption, 'draft', Date.now(), Date.now());
+    db.prepare("INSERT INTO post_targets(id,user_id,post_id,platform,target_json,status,attempts,max_attempts,next_attempt_at,created_at,updated_at) VALUES(?,?,?,?,?,'queued',0,5,?,?,?)")
+      .run(randomUUID(), userId, id, 'Telegram', JSON.stringify({chatId: '-1'}), Date.now() - 1, Date.now(), Date.now());
+  }
+  const makeQueue = () => new PublishQueue({db, connections, events: new EventBus(db), ctx, loadMedia: () => undefined, publicMediaUrl: () => '', ratePerMinute: {Telegram: 1}});
+  const workerA = makeQueue();
+  const workerB = makeQueue();
+  const [a, b] = await Promise.all([workerA.tick(), workerB.tick()]);
+  assert.equal(a.claimed + b.claimed, 1, 'one shared budget of one request per minute, across both workers');
+  assert.equal(provider.calls('POST', '/bot').length, 1);
+  // the counter lives in the database, so a fresh worker instance still sees the budget is spent
+  const workerC = makeQueue();
+  assert.equal((await workerC.tick()).claimed, 0);
+  await provider.close();
 });
